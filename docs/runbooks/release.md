@@ -108,6 +108,24 @@ npm run package:win
 
 Windows 构建会在 GitHub 托管的 Windows runner 中解压 `release/Grok Bot Anywhere-0.1.6-win.zip`，以 `--smoke-test` 启动可执行文件并检查退出码。这一步不覆盖 Windows 真机安装与系统集成。便携版未签名，SmartScreen/SAC 可能拦截。
 
+## 0.1.6 发布记录
+
+[GitHub Release](https://github.com/RongleCat/grok-bot-anywhere/releases/tag/v0.1.6) 于 2026-12-24 发布。标签 `v0.1.6` 指向 `38c2ef8`。安装与升级步骤见[更新说明](../updates/0.1.6.md)。
+
+- [macOS 构建](https://github.com/RongleCat/grok-bot-anywhere/actions/runs/51535342526) 完成 arm64 和 x64 的 Developer ID 签名、公证与票据验证。Intel 构建首次未分配到运行器，单独重试通过。已从正式 arm64 更新包解压启动并通过隔离冒烟测试。核对了两种架构的下载地址、文件尺寸、SHA-512 与合并更新清单。
+- [Windows 构建](https://github.com/RongleCat/grok-bot-anywhere/actions/runs/51535342563) 在 Windows runner 解压未签名的 x64 便携版并通过 `--smoke-test`。另行构建的 [Store MSIX](https://github.com/RongleCat/grok-bot-anywhere/actions/runs/51535501204) 为 `0.1.7.0`，包内应用为 `0.1.6`，未提交商店。
+- 本地执行 `npm test` 通过 desktop 228、client-protocol 61、avatar 1 项。Swift 11 项通过，使用 macOS 26.5 SDK 并显式传入 Swift Testing 插件路径。原生构建、分享扩展构建、Electron、渲染和原生冒烟测试以及文档校验通过。
+- 未运行 Windows 实机安装、Linux、微信转发、Touch Bar 硬件、真实账号发送和应用内跨版本升级。
+
+| 线上文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `Grok.Bot.Anywhere-0.1.6-win.zip` | 154271676 | `7667628b3f6012f2567a90318f4e914967373856022a253cce3c7b5408d99f5e` |
+| `Grok.Bot.Anywhere-0.1.6-arm64.dmg` | 124364650 | `2afcc6958759803829352cef6974ddec3f11f600e6cb798e8ca648e802a9a886` |
+| `Grok.Bot.Anywhere-0.1.6.dmg` | 130413732 | `619def5f2c91da23853176a995233aa185270a120839c95801f1d8e6ffa6bc8e` |
+| `Grok.Bot.Anywhere-0.1.6-arm64-mac.zip` | 120211872 | `39eeda977d5cace59e254077874829265d5be8fd0b24ce311adf2d74ee3eb67f` |
+| `Grok.Bot.Anywhere-0.1.6-mac.zip` | 126236452 | `040a8c991d52a4c8d3be2d1174417f586417d4658aaa020ec367f804ccc994b9` |
+| `latest-mac.yml` | 541 | `616f322da12237e0daf646de422913bd8dca3139c4fa3f5cec49c957918485b1` |
+
 ## 0.1.5 发布记录
 
 ```text
