@@ -10,7 +10,7 @@
 - 原生悬浮输入框（AppKit `NSPanel` + SwiftUI/NSGlassEffectView），默认贴当前屏幕底部；卡片顶部短横条可拖动内容，收起按钮始终显示。
 - 设备端中文语音识别。
 - Finder 当前选区的读取（Apple Events；也可手动选文件）。
-- 分享扩展宿主（`GrokBotMenuHost` + 12 appex）。
+- 分享扩展宿主（`GrokBotMenuHost`）。随包提供 Bot 和保存到本地各一个扩展模板，运行时仅为已启用项创建宿主。详见[分享菜单](share-menu.md)。
 - 全局快捷键的 Carbon 注册（与 Electron 的快捷键协调）。
 
 ## 进程与通信
@@ -63,6 +63,12 @@
 
 - Electron 模式：不启动内嵌协议桥、不读账号凭据，只服务原生 UI。
 - 独立模式（旧 Swift App）：通过 `packages/client-protocol/app-bridge.mjs` 启动 Node 桥，自行登录与发送。两条路径不要混用。
+
+## 后台资源
+
+- Electron 模式下由主窗口显示名单。伴侣不挂载隐藏的 SwiftUI 名单，首次打开原生输入框才创建面板。收起面板时移除鼠标监听，停止穿透检测和录音。
+- 相同状态不会重复触发 SwiftUI 更新或重新布局 Touch Bar。名单变化时清理已移除或更换的图片头像。
+- Touch Bar 通过 `NSTouchBarItem.isVisible` 判断是否需要动画。有可见项目、存在角色头像且未开启系统「减少动态效果」时才采集离屏画面。有新帧才刷新头像。停止时清空动画和帧缓存，重新显示后恢复。
 
 ## 源码入口
 

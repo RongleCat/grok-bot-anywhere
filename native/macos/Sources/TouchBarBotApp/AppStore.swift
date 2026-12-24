@@ -52,20 +52,27 @@ final class AppStore: ObservableObject {
     func isExecuting(_ id: String) -> Bool { runningIDs.contains(id) || sendingBotID == id }
 
     func applyCompanionSnapshot(_ value: CompanionSnapshot) {
-        if companionAccountID != value.account?.id {
+        let accountChanged = companionAccountID != value.account?.id
+        if accountChanged {
             workspace = BotWorkspace()
             replies = [:]
             speech.stop()
             onHideComposer?()
             companionAccountID = value.account?.id
         }
-        workspace.replaceBots(value.bots)
-        isConnected = value.connected
-        mainAgentID = value.runtime.mainAgentId
-        runningIDs = value.runningIDs
-        uncertainSends = value.heldSends
-        status = value.connected ? "已连接 Grok Bot Anywhere" : "请在 Grok Bot Anywhere 登录"
-        onSelection?()
+        let rosterChanged = bots != value.bots
+        let running = value.runningIDs
+        let holds = value.heldSends
+        let pickerChanged = accountChanged || rosterChanged || mainAgentID != value.runtime.mainAgentId || runningIDs != running
+        if rosterChanged { workspace.replaceBots(value.bots) }
+        if accountChanged || rosterChanged { AvatarImages.retainAvatars(for: bots) }
+        if isConnected != value.connected { isConnected = value.connected }
+        if mainAgentID != value.runtime.mainAgentId { mainAgentID = value.runtime.mainAgentId }
+        if runningIDs != running { runningIDs = running }
+        if uncertainSends != holds { uncertainSends = holds }
+        let message = value.connected ? "已连接 Grok Bot Anywhere" : "请在 Grok Bot Anywhere 登录"
+        if status != message { status = message }
+        if pickerChanged { onSelection?() }
     }
     func loadCompanionDraft(botID: String, text: String, files: [URL]) throws {
         guard bots.contains(where: { $0.id == botID }) else { throw BridgeFailure.code("BOT_NOT_FOUND") }
@@ -144,6 +151,7 @@ final class AppStore: ObservableObject {
         struct Roster: Decodable { let bots: [Bot]; let truncated: Bool }
         let roster = try JSONDecoder().decode(Roster.self, from: result)
         workspace.replaceBots(roster.bots); isConnected = true; issue = nil
+        AvatarImages.retainAvatars(for: bots)
         status = roster.truncated ? "\(bots.count) 个 Bots · 名单可能未完整返回" : "\(bots.count) 个 Bots 已同步"
         onSelection?()
         GrokAvatarRaster.shared.prefetch(bots)
@@ -170,6 +178,7 @@ final class AppStore: ObservableObject {
     }
     private func refreshPresence() async {
         guard isConnected, !preview, !bots.isEmpty else { return }
+        let previousMain = mainAgentID, previousRunning = runningIDs
         if let data = try? await bridge.call("runtime"),
            let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             let id = value["mainAgentId"] as? String
@@ -183,6 +192,7 @@ final class AppStore: ObservableObject {
                 return id
             })
         }
+        if mainAgentID != previousMain || runningIDs != previousRunning { onSelection?() }
     }
     func setPinnedTouchBar(_ pinned: Bool) {
         let changed = pinTouchBar != pinned
@@ -216,6 +226,7 @@ final class AppStore: ObservableObject {
         do { _ = try await bridge.call("logout") }
         catch { show(error); return }
         CredentialStore.delete()
+        AvatarImages.retainAvatars(for: [])
         workspace = BotWorkspace(); replies = [:]; savedCursors = [:]; readyBotID = nil; isConnected = false; status = "已退出账号"; streamStatus = ""; issue = nil; onSelection?()
     }
     func send() async {

@@ -346,9 +346,9 @@ test('shipped main and renderer call the confirm, tray, login, and explorer deci
   const signature=renderer.slice(renderer.indexOf('function viewSignature'),renderer.indexOf('function botRowKey'));
   assert.match(signature,/settingsTab/);
   const composer=await readFile(`${root}renderer/composer.mjs`,'utf8');
-  assert.match(composer,/function paintOne\(bot,size,reducedMotion,bucket=handles\)/);
-  assert.match(composer,/paintFace\(item,36,true,pickerHandles\)/);
-  assert.doesNotMatch(composer,/reducedMotion\?pickerHandles/);
+  assert.match(composer,/avatarHost\(36,\(\)=>paintFace\(item,36,true\)\)/);
+  assert.match(composer,/dropTree\(picker\)/);
+  assert.match(composer,/dropTree\(bar\)/);
   const copy=renderer.slice(renderer.indexOf('async function copyBot'),renderer.indexOf('let syncing'));
   assert.match(copy,/confirmCopy\(/);
   assert.ok(copy.indexOf('confirmCopy')<copy.indexOf('api.duplicateBot'));

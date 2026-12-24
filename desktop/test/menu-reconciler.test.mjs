@@ -43,3 +43,22 @@ if(loaded){
   queue.request({...makeState('one'),accountBusy:true});await queue.flush();assert.equal(installs,0);assert.deepEqual(synced,[true]);queue.close();
  });
 }
+
+test('manual sync republishes after a failed configuration write',async t=>{
+ let attempts=0;
+ const queue=new loaded.MenuReconciler({delay:1000,publish:async()=>{if(!attempts++)throw new Error('WRITE_FAILED');},needsUpdate:()=>false,update:async()=>1});
+ t.after(()=>queue.close());
+ queue.request(makeState('one'));
+ await assert.rejects(queue.flush(),/WRITE_FAILED/);
+ assert.equal(await queue.flush({force:true}),1);
+ assert.equal(attempts,2);
+});
+
+test('a settled empty roster is reconciled even when the previous transition was also empty',async t=>{
+ let installs=0;
+ const queue=new loaded.MenuReconciler({delay:1000,sync:async()=>{},needsUpdate:()=>true,update:async()=>installs++});
+ t.after(()=>queue.close());
+ queue.request({accountBusy:true});await queue.flush();
+ queue.request({accountBusy:false});await queue.flush();
+ assert.equal(installs,1);
+});

@@ -4,9 +4,11 @@ import {uploadFile} from './upload.mjs';
 import * as sdk from 'grok-bot-sdk';
 import {normalizeBot} from 'grok-bot-sdk';
 import {ShareInbox} from './share-inbox.mjs';
+import {monitorInbox} from './inbox-monitor.mjs';
+import {join} from 'node:path';
 
 const port=process.parentPort;
-let store,manager,shareInbox,shareTimer;
+let store,manager,shareInbox,shareMonitor;
 const emit=message=>port.postMessage(message);
 const safeError=error=>/^[A-Z][A-Z0-9_]{1,70}$/.test(error?.code??error?.message??'')?error.code??error.message:'SERVICE_REQUEST_FAILED';
 port.on('message',async({data:request})=>{
@@ -25,7 +27,7 @@ port.on('message',async({data:request})=>{
         accounts=Array.isArray(p.accounts)?p.accounts:[];
       }
       manager=new AccountManager({store,sdk:sdkImpl,upload:uploadFile,onEvent:emit});
-      await manager.initialize({accounts});
+      const initialized=await manager.initialize({accounts});
       if(p.shareRoot&&!p.preview){
         shareInbox=new ShareInbox({
           root:p.shareRoot,
@@ -35,9 +37,8 @@ port.on('message',async({data:request})=>{
           onError:code=>emit({event:'share.error',data:{code}})
         });
         await shareInbox.initialize();
-        shareTimer=setInterval(()=>void shareInbox.drain().catch(()=>emit({event:'share.error',data:{code:'SHARE_IMPORT_FAILED'}})),250);
       }
-      result=manager.snapshot();
+      result=initialized.state;
     }else{
       if(!manager)throw new Error('NOT_INITIALIZED');
       switch(request.method){
@@ -62,14 +63,21 @@ port.on('message',async({data:request})=>{
         case 'composer':result=manager.composer(p.id);break;
         case 'receipt':result=manager.get(p.id);break;
         case 'dismissComposer':result=await manager.dismissComposer(p.id);break;
-        case 'resume':await manager.resume();result=manager.snapshot();break;
+        case 'resume':
+          // The main process installs its UI and IPC handlers before resume.
+          if(shareInbox&&!shareMonitor)shareMonitor=monitorInbox({
+            directories:['Preparing','Ready'].map(name=>join(shareInbox.root,name)),
+            drain:()=>shareInbox.drain(),onError:()=>shareInbox.onError('SHARE_IMPORT_FAILED')
+          });
+          await manager.resume();result=manager.snapshot();break;
         case 'theme':result=manager.setTheme(p.theme);break;
         case 'setShortcut':result=manager.setShortcut(p.slot,p.accelerator);break;
         case 'watch':manager.watch({accountId:p.accountId,botId:p.botId,sessionId:p.sessionId});result={watching:true};break;
-        case 'shutdown':clearInterval(shareTimer);manager.close();store.close();result={};break;
+        case 'shutdown':shareMonitor?.close();manager.close();store.close();result={};break;
         default:throw new Error('METHOD_UNKNOWN');
       }
     }
+    if(shareMonitor&&['setAccountChecked','login','desktopLogin','addAccount','connect','configure','refresh'].includes(request.method))shareMonitor.request();
     emit({id:request.id,result});
   }catch(error){emit({id:request.id,error:{code:safeError(error)}});}
 });

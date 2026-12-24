@@ -31,9 +31,10 @@ npm run test:swift
 | Avatar renderer | `npm run test:avatar` | Bloub 14 状态、mask、前后轨道、无 NaN | `vendor/bloub` + esbuild |
 | Swift | `npm run test:swift` | 选择稳定性、名单刷新、草稿隔离、发送目标冻结、编辑保护 | Xcode/CLT |
 | Electron smoke | `npm run smoke` | 启动窗口、本地收件、>4MiB intake、截图 | 构建完成 |
+| 渲染生命周期 | `node desktop/test/renderer-smoke.mjs` | 100 个模拟 Bot、反复开关详情后监听器数量、201 条记录滚动和筛选、重复 ID 头像释放 | 先 `npm run build`，需要图形桌面 |
 | Native smoke | `npm run smoke:native` | 伴侣启动、共享名单、原生输入框、`DRAFT_BUSY` | macOS + `build:native` |
 
-当前基线（2026-11-01）：desktop **129 passed**，client-protocol **60 passed**，avatar **1 passed**，Swift **8 passed**。改动后重新跑，不要引用过期数字。
+macOS arm64 本地基线（2026-12-24）为 desktop **228 passed**，client-protocol **61 passed**，avatar **1 passed**，Swift **11 passed**。分享菜单用临时目录和模拟注册命令验证。真实系统的注册、微信菜单和 Touch Bar 硬件需另行验收。
 
 ## 隔离规则
 

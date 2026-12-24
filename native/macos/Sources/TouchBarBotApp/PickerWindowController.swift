@@ -9,7 +9,7 @@ final class PickerWindowController: NSWindowController, NSTouchBarDelegate, NSSc
     private static let itemSide = AvatarScrubberItem.side
     private static let itemSpacing: CGFloat = 8
     private let store: AppStore
-    private var scrubbers: [ObjectIdentifier: NSScrubber] = [:]
+    private var scrubbers: [ObjectIdentifier: BarScrubber] = [:]
     private var interactionStartID: String?
     private var interactionMoved = false
     private var scrubbing = false
@@ -22,31 +22,37 @@ final class PickerWindowController: NSWindowController, NSTouchBarDelegate, NSSc
     private var pictures: AnyCancellable?
     private var stills: AnyCancellable?
     private var pinnedBar: NSTouchBar?
-    private var motionTimer: Timer?
+    private var motionChanges: AnyCancellable?
+    private var sendChanges: AnyCancellable?
     var compose: (() -> Void)?
 
     init(store: AppStore) {
         self.store = store
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 530), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.title = "Touch Bar Bot"; window.titlebarAppearsTransparent = true
-        window.contentView = NSHostingView(rootView: BotLibraryView(store: store))
+        // In companion mode the library lives in Electron, never in this window.
+        if !NativeCompanion.enabled { window.contentView = NSHostingView(rootView: BotLibraryView(store: store)) }
         window.minSize = NSSize(width: 690, height: 490)
         window.center()
         super.init(window: window)
         pictures = AvatarPictures.shared.objectWillChange.sink { [weak self] in Task { @MainActor in self?.paintScrubberImages() } }
         stills = GrokAvatarRaster.shared.objectWillChange.sink { [weak self] in Task { @MainActor in self?.paintScrubberImages() } }
-        motionTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.paintScrubberImages() }
-        }
+        GrokAvatarRaster.shared.onFrames = { [weak self] in self?.paintScrubberImages() }
+        motionChanges = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification)
+            .sink { [weak self] _ in Task { @MainActor in self?.refresh() } }
+        sendChanges = store.$sendingBotID.removeDuplicates().dropFirst()
+            .sink { [weak self] _ in Task { @MainActor in self?.syncTouchBarMotion() } }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     func refresh() {
-        let rosterChanged = renderedRoster.map(\.id) != store.bots.map(\.id)
+        syncTouchBarMotion()
+        let rosterChanged = renderedRoster != store.bots
         renderedRoster = store.bots
         let fromScrubber = selectionFromScrubber
         selectionFromScrubber = false
         if rosterChanged {
             centeredSelectionID = nil
+            fusedMarks.removeAll()
             widthSignatures.removeAll()
             for scrubber in scrubbers.values { scrubber.reloadData() }
         }
@@ -105,6 +111,11 @@ final class PickerWindowController: NSWindowController, NSTouchBarDelegate, NSSc
         height.isActive = true
         scrubbers[ObjectIdentifier(touchBar)] = picker
         item.view = picker
+        picker.barItem = item
+        picker.visibility = item.observe(\.isVisible, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor in self?.refresh() }
+        }
+        syncTouchBarMotion()
         DispatchQueue.main.async { [weak self] in self?.showSelected(scroll: .center) }
         return item
     }
@@ -155,10 +166,9 @@ final class PickerWindowController: NSWindowController, NSTouchBarDelegate, NSSc
         NSAnimationContext.endGrouping()
     }
     private func paintScrubberImages() {
-        syncTouchBarMotion()
         imageRefreshPending = false
         let selected = store.workspace.selectedID
-        for scrubber in scrubbers.values {
+        for scrubber in scrubbers.values where scrubber.barItem?.isVisible == true {
             for index in store.bots.indices {
                 guard let item = scrubber.itemViewForItem(at: index) as? AvatarScrubberItem else { continue }
                 configure(item, bot: store.bots[index], selected: store.bots[index].id == selected)
@@ -178,7 +188,11 @@ final class PickerWindowController: NSWindowController, NSTouchBarDelegate, NSSc
         item.setAccessibilityLabel(star ? "\(name)，主 Bot" : name)
     }
     private func syncTouchBarMotion() {
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        guard scrubbers.values.contains(where: { $0.barItem?.isVisible == true }),
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            GrokAvatarRaster.shared.syncStrip([])
+            return
+        }
         let poses = store.bots.compactMap { bot -> GrokAvatarRaster.StripPose? in
             guard bot.avatar.kind != "picture" else { return nil }
             let state = store.isExecuting(bot.id) ? "working" : "idle"
@@ -250,6 +264,8 @@ final class PickerWindowController: NSWindowController, NSTouchBarDelegate, NSSc
 }
 
 final class BarScrubber: NSScrubber {
+    weak var barItem: NSTouchBarItem?
+    var visibility: NSKeyValueObservation?
     /// MacBook Pro Touch Bar is 2170 px at 2x. Anything wider is a stretched container, not the visible strip.
     private static let hardwareWidth: CGFloat = 1085
     private var slotWidth: NSLayoutConstraint?

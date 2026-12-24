@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'App version, for example 0.1.5'
+        description: 'App version, for example 0.1.6'
         required: true
-        default: '0.1.5'
+        default: '0.1.6'
       msix_version:
-        description: 'MSIX version, four parts, for example 0.1.5.0'
+        description: 'MSIX version, four parts, for example 0.1.6.0'
         required: true
-        default: '0.1.5.0'
+        default: '0.1.6.0'
   push:
     tags: ['v*']
 
@@ -22,8 +22,8 @@ jobs:
   build:
     runs-on: windows-latest
     env:
-      APP_VERSION: ${{ github.event.inputs.version || '0.1.5' }}
-      MSIX_VERSION: ${{ github.event.inputs.msix_version || '0.1.5.0' }}
+      APP_VERSION: ${{ github.event.inputs.version || '0.1.6' }}
+      MSIX_VERSION: ${{ github.event.inputs.msix_version || '0.1.6.0' }}
       # Must exactly match the certificate subject used to sign the MSIX.
       WINDOWS_PUBLISHER: ${{ vars.WINDOWS_PUBLISHER || 'CN=GrokBotAnywhere' }}
 
@@ -48,6 +48,18 @@ jobs:
 
       - name: Build the app zip
         run: npm run package:win
+
+      - name: Smoke test the extracted Windows app
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          $zip = Get-Item "desktop/release/*-win.zip"
+          $dir = Join-Path $env:RUNNER_TEMP "gba-smoke"
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $dir
+          $exe = Get-ChildItem -Path $dir -Recurse -Filter "Grok Bot Anywhere.exe" | Select-Object -First 1
+          if (-not $exe) { throw "No application in the portable zip" }
+          $app = Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -ArgumentList "--smoke-test" -Wait -PassThru
+          if ($app.ExitCode -ne 0) { throw "Application smoke failed with exit code $($app.ExitCode)" }
 
       - name: Build the share helper
         shell: pwsh

@@ -224,14 +224,23 @@ final class AvatarPictures: ObservableObject {
     private var addresses: [String: String] = [:]
     private var loading: Set<String> = []
     private var requested: [String: String] = [:]
+    func retainPictures(for bots: [Bot]) {
+        guard !addresses.isEmpty || !requested.isEmpty else { return }
+        var active: [String: String] = [:]
+        for bot in bots where bot.avatar.kind == "picture" { active[bot.id] = bot.avatar.picture?.url }
+        // An old download must not repopulate the cache after a roster change.
+        requested = requested.filter { active[$0.key] == $0.value }
+        addresses = addresses.filter { active[$0.key] == $0.value }
+        if images.count != addresses.count { images = images.filter { addresses[$0.key] != nil } }
+    }
     func load(_ bot: Bot) async {
         guard bot.avatar.kind == "picture", let address = bot.avatar.picture?.url else {
             if images[bot.id] != nil { images.removeValue(forKey: bot.id) }
             addresses.removeValue(forKey: bot.id); requested.removeValue(forKey: bot.id); return
         }
         let key = bot.id + "|" + address
-        guard addresses[bot.id] != address, !loading.contains(key) else { return }
         requested[bot.id] = address
+        guard addresses[bot.id] != address, !loading.contains(key) else { return }
         loading.insert(key); defer { loading.remove(key) }
         let data: Data
         if address.hasPrefix("data:image/"), let range = address.range(of: ";base64,"), address.utf8.count <= 6 * 1024 * 1024, let decoded = Data(base64Encoded: String(address[range.upperBound...])) { data = decoded }
@@ -252,6 +261,13 @@ final class AvatarPictures: ObservableObject {
 @MainActor
 enum AvatarImages {
     private static var cache: [Bot: NSImage] = [:]
+    static func retainAvatars(for bots: [Bot]) {
+        AvatarPictures.shared.retainPictures(for: bots)
+        if !cache.isEmpty {
+            let active = Set(bots)
+            cache = cache.filter { active.contains($0.key) }
+        }
+    }
     static func image(_ bot: Bot) -> NSImage {
         if let picture = AvatarPictures.shared.images[bot.id] { return picture }
         if bot.avatar.kind != "picture", let still = GrokAvatarRaster.shared.still(shape: bot.avatarShape, hex: bot.avatar.character.baseHex) { return still }

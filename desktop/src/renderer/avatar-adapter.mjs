@@ -60,7 +60,7 @@ function engineOptions(options,size){
     state:engineState(options.state),
     isStatic:options.reducedMotion===true,
     isPlaying:options.visible!==false,
-    isFollowingPointer:options.follow!==false,
+    isFollowingPointer:options.follow!==false&&options.reducedMotion!==true&&options.visible!==false,
   };
   if(options.seed!==undefined)output.seed=options.seed;
   if(options.id!==undefined&&options.id!==null&&options.id!=='')output.id=String(options.id);
@@ -367,10 +367,12 @@ export function createAvatar(target,options={}){
 export function createStrip(target,options={}){
   if(!target||target.nodeType!==1)throw new TypeError('Avatar target must be an element');
   let config={...options};
-  const handles=new Map();
+  // The same Bot can occupy multiple cells. ID lookup is for actions only.
+  const cells=[],handles=new Map();
   let destroyed=false;
   function clear(){
-    for(const handle of handles.values())handle.destroy();
+    for(const handle of cells)handle.destroy();
+    cells.length=0;
     handles.clear();
   }
   function render(){
@@ -389,7 +391,9 @@ export function createStrip(target,options={}){
       face.style.width=face.style.height=`${mark}px`;
       wrapper.append(face);
       target.append(wrapper);
-      handles.set(String(bot.id??index),createAvatar(face,{...bot,size:mark,theme:config.theme,reducedMotion:config.reducedMotion}));
+      const handle=createAvatar(face,{...bot,size:mark,theme:config.theme,reducedMotion:config.reducedMotion,follow:false,maxFrameRate:30});
+      cells.push(handle);
+      handles.set(String(bot.id??index),handle);
     }
   }
   render();

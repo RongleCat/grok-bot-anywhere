@@ -9,8 +9,8 @@ const codeOf = error => typeof error?.code==='string'&&/^[A-Z_]+$/.test(error.co
 // applies: a 100-file share must not expire halfway through its own upload.
 export const TRANSFER_BUDGET_MS=30*60_000;
 export class Delivery {
-  constructor({store,client,upload=async()=>{throw new Error('UPLOAD_UNAVAILABLE');},now=Date.now,onChange=()=>{}}) {
-    Object.assign(this,{store,client,upload,now,onChange});
+  constructor({store,client,upload=async()=>{throw new Error('UPLOAD_UNAVAILABLE');},now=Date.now,onChange=()=>{},onUploadProgress}) {
+    Object.assign(this,{store,client,upload,now,onChange,onUploadProgress});
     this.active=new Set();
     this.inflight=new Set();
   }
@@ -41,7 +41,7 @@ export class Delivery {
     let item=this.store.get(id,accountId);
     if(!item)throw new Error('RECEIPT_NOT_FOUND');
     if(this.active.has(id)||!['needs-input','failed'].includes(item.status)||item.phase!=='ready')throw new Error('RECEIPT_NOT_SENDABLE');
-    if(this.store.list(accountId).some(row=>row.botId===item.botId&&row.status==='unconfirmed'&&!row.holdResolved))throw new Error('BOT_SEND_HELD');
+    if(this.store.isHeld(accountId,item.botId))throw new Error('BOT_SEND_HELD');
     if(item.mode==='compose'&&!edit)throw new Error('INPUT_REQUIRED');
     if(edit&&(typeof edit.text!=='string'||edit.text.length>2_000_000||edit.files!==undefined&&(!Array.isArray(edit.files)||edit.files.length>100||edit.files.some(path=>typeof path!=='string'||!isAbsolute(path)))))throw new Error('MESSAGE_INVALID');
     if(!(edit?.text??item.text).trim()&&!(edit?.files??item.files).length)throw new Error('RECEIPT_EMPTY');
@@ -102,6 +102,8 @@ export class Delivery {
     const now=this.now();
     if(throttle&&progress.stage==='upload'&&progress.bytes<progress.totalBytes&&now-(this.progressAt??0)<150)return;
     this.progressAt=now;
-    this.store.update(item.id,item.accountId,{progress});this.onChange();
+    this.store.update(item.id,item.accountId,{progress});
+    if(this.onUploadProgress)this.onUploadProgress({id:item.id,accountId:item.accountId,progress});
+    else this.onChange();
   }
 }

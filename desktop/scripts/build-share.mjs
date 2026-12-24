@@ -1,5 +1,5 @@
 import {execFileSync} from 'node:child_process';
-import {mkdir,cp,writeFile} from 'node:fs/promises';
+import {mkdir,cp,writeFile,rm} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
 import {plist,extensionInfo,saveExtensionInfo,shareEntitlements} from '../src/share/plist.mjs';
@@ -11,14 +11,20 @@ const archArgs=targetArch?['--arch',targetArch]:[];
 for(const product of ['GrokBotShare','GrokBotMenuHost'])execFileSync('swift',['build',...archArgs,'--product',product],{cwd:packageRoot,stdio:'inherit'});
 const binaryRoot=execFileSync('swift',['build','--show-bin-path',...archArgs],{cwd:packageRoot,encoding:'utf8'}).trim();
 const host=join(root,'desktop/native/GrokBotMenuHost.app'),contents=join(host,'Contents');
+// Clear the old 12-slot build output before producing the two source templates.
+await rm(join(contents,'PlugIns'),{recursive:true,force:true});
 await mkdir(join(contents,'MacOS'),{recursive:true});await mkdir(join(contents,'Resources'),{recursive:true});
 await cp(join(binaryRoot,'GrokBotMenuHost'),join(contents,'MacOS/GrokBotMenuHost'));
-await writeFile(join(contents,'Info.plist'),plist({CFBundleName:'Grok Bot Anywhere Menu',CFBundleIdentifier:'dev.ronglecat.grokbotanywhere.menu',CFBundleExecutable:'GrokBotMenuHost',CFBundlePackageType:'APPL',CFBundleShortVersionString:'0.2.0',CFBundleVersion:'2',LSUIElement:true,LSMinimumSystemVersion:'14.0',GBAApplicationPath:''}));
+await writeFile(join(contents,'Info.plist'),plist({CFBundleName:'Grok Bot Anywhere Menu',CFBundleIdentifier:'dev.ronglecat.grokbotanywhere.menu',CFBundleExecutable:'GrokBotMenuHost',CFBundlePackageType:'APPL',CFBundleIconFile:'AppIcon.icns',CFBundleShortVersionString:'0.2.0',CFBundleVersion:'2',LSUIElement:true,LSMinimumSystemVersion:'14.0',GBAApplicationPath:''}));
 const entitlements=join(contents,'Resources/share.entitlements');await writeFile(entitlements,plist(shareEntitlements));
-for(let slot=1;slot<=12;slot++){
+const icon=join(root,'desktop/build/icon.icns');
+await cp(icon,join(contents,'Resources/AppIcon.icns'));
+{
+ const slot=1;
  const extension=join(contents,`PlugIns/GrokBotShare${slot}.appex`),inside=join(extension,'Contents');
  await mkdir(join(inside,'MacOS'),{recursive:true});await mkdir(join(inside,'Resources'),{recursive:true});
  await cp(join(binaryRoot,'GrokBotShare'),join(inside,'MacOS/GrokBotShare'));
+ await cp(icon,join(inside,'Resources/AppIcon.icns'));
  await writeFile(join(inside,'Info.plist'),plist(extensionInfo(slot)));
  await writeFile(join(inside,'Resources/binding.json'),JSON.stringify({version:1,slot}));
  execFileSync('codesign',['--force','--sign','-','--entitlements',entitlements,extension],{stdio:'inherit'});
@@ -28,8 +34,8 @@ await mkdir(join(saveInside,'MacOS'),{recursive:true});await mkdir(join(saveInsi
 await cp(join(binaryRoot,'GrokBotShare'),join(saveInside,'MacOS/GrokBotSave'));
 await writeFile(join(saveInside,'Info.plist'),plist(saveExtensionInfo()));
 await writeFile(join(saveInside,'Resources/binding.json'),JSON.stringify({version:1,save:true}));
-await cp(join(root,'desktop/build/icon.icns'),join(saveInside,'Resources/AppIcon.icns')).catch(()=>{});
+await cp(icon,join(saveInside,'Resources/AppIcon.icns'));
 execFileSync('codesign',['--force','--sign','-','--entitlements',entitlements,save],{stdio:'inherit'});
 execFileSync('codesign',['--force','--sign','-',host],{stdio:'inherit'});
 execFileSync('codesign',['--verify','--deep','--strict',host],{stdio:'inherit'});
-console.log('Built 12 offline share extension slots and the save extension. No registration performed.');
+console.log('Built offline Bot and save extension templates. No registration performed.');

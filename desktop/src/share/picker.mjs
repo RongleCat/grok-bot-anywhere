@@ -1,4 +1,64 @@
+import {lstat,readFile,rm} from 'node:fs/promises';
+import {dirname,isAbsolute,join,relative} from 'node:path';
+import {BATCH_ID} from '../shell/deeplink.mjs';
 import {listedBots} from '../renderer/group-avatar.mjs';
+
+const opened=new Set();
+
+// The Windows helper creates one flat folder per batch. Only clean a verified
+// helper folder, and keep it reserved while the service copies its contents.
+export async function openShareBatch(userData,batch){
+  if(typeof batch!=='string'||!BATCH_ID.test(batch))return null;
+  const root=join(userData,'share-pending'),dir=join(root,batch.toLowerCase());
+  if(opened.has(dir))return null;
+  opened.add(dir);
+  const path=join(dir,'manifest.json');
+  let started=false,folder,manifest;
+  try{
+    if(!(await lstat(root)).isDirectory())return null;
+    folder=await lstat(dir);
+    if(!folder.isDirectory()||!(await lstat(path)).isFile())return null;
+    manifest=JSON.parse(await readFile(path,'utf8'));
+    if(manifest?.version!==1||manifest.batchId!==batch.toLowerCase()||!Array.isArray(manifest.files))return null;
+    const files=manifest.files.map(item=>item?.path);
+    for(const file of files){
+      if(typeof file!=='string'||!isAbsolute(file)||relative(dir,dirname(file))!==''||!(await lstat(file)).isFile())return null;
+    }
+    started=true;
+    let claimed=false;
+    async function discard(){
+      try{
+        const current=await lstat(dir);
+        if(!(await lstat(root)).isDirectory()||!current.isDirectory()||current.dev!==folder.dev||current.ino!==folder.ino)return;
+        await rm(dir,{recursive:true,force:true,maxRetries:3});
+      }catch(error){
+        if(error.code!=='ENOENT')console.warn('SHARE_CLEANUP_FAILED',error.code);
+      }finally{opened.delete(dir);}
+    }
+    return {
+      files,text:manifest.text??'',
+      async cancel(){
+        if(claimed)return;
+        claimed=true;
+        await discard();
+      },
+      async receive(copy){
+        if(claimed)return null;
+        claimed=true;
+        let receipt;
+        try{receipt=await copy();return receipt;}
+        finally{
+          // A timeout gives no evidence the service has finished reading.
+          if(receipt?.id)await discard();
+          else opened.delete(dir);
+        }
+      }
+    };
+  }catch(error){
+    if(error.code==='ENOENT'||error instanceof SyntaxError)return null;
+    throw error;
+  }finally{if(!started)opened.delete(dir);}
+}
 
 // Windows shows one share entry that opens a picker, so it lists every Bot with
 // receiving enabled — the per-source switches are a macOS concept there (each

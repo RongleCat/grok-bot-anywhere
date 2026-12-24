@@ -80,9 +80,10 @@
 - 规则：UI 文案写清“更新后重开微信”；排障第一步就是完全退出微信。
 - Seen 多次（2026-10-29 起）。
 
-**分享宿主必须放在普通 Applications 文件夹，不能嵌在另一个 App 里。**
-- `desktop/README.md`：嵌在另一个应用内会让 macOS 返回占位图标；因此每个槽是独立 `DestinationNN.app`。
-- 规则：宿主路径变更时，同时验证图标、注册、微信列表。
+**不要向 Applications 预装空白的分享宿主。**
+- 旧版为所有槽预装了独立 App，即使没有启用 Bot 也会出现无图标的应用。更早版本还遇到过嵌在另一个应用内时系统返回占位图标的问题。
+- v6 只为已启用的菜单项在私有目录生成独立宿主。路径修改要验证图标、注册、微信列表，真实系统的验证范围见[分享菜单](docs/subsystems/share-menu.md)。
+- 证据见 `desktop/test/menu-install.test.mjs` 和 `desktop/test/mac-helper-icons.test.mjs`。
 - Seen 1×。
 
 **进度条关闭后必须把 `#card` 重新显示。**
@@ -132,8 +133,8 @@
 
 **系统共享面板和宿主注册是两层缓存，不要把 Finder 的旧列表当成注册失败。**
 - 2026-11-01：`pluginkit` 与 `NSSharingService.sharingServices` 已返回「赛博小晚/杂物总管」，Finder 右键 → 共享仍显示更早的「增长情报/测试 cli」；Finder 进程从 10-26 起未重启，缓存了旧的 share extension 列表。
-- 规则：先看 `pluginkit -m -p com.apple.share-services` 和 live `NSSharingService`，再看 Finder/微信进程；Finder 需要重启才会重新枚举；应用现在在菜单更新和启动时自动重启 Finder。
-- 证据：`desktop/src/main/main.mjs` 的 `refreshFinderMenu`；宿主 `Destination01/02` 显示名与注册 ID 对比。
+- 规则：先看 `pluginkit -m -p com.apple.share-services` 和 live `NSSharingService`，再看 Finder/微信进程。启动和同步菜单时不要自动重启 Finder，以免打断用户正在进行的文件操作。
+- 证据见 `desktop/src/main/share-menu.mjs` 的 `readElections` 和宿主 `Destination01/02` 显示名与注册 ID 对比。
 - Seen 1×（2026-11-01）。
 
 **微信菜单图标不带应用内状态标记。**

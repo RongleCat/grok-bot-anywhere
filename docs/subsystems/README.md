@@ -11,6 +11,7 @@
 | 原生伴侣 | Swift 进程、NDJSON、Touch Bar、原生输入框、语音、草稿保护 | [native-companion](native-companion.md) |
 | 协议 SDK | 非官方 Node SDK / CLI、登录、名单、SSE、附件 | [client-protocol](client-protocol.md) |
 | 头像 | 两条渲染路径、ID 派生、菜单静态图标 | [avatar](avatar.md) |
+| 应用内更新 | macOS 双架构检查/下载/重启安装、GitHub feed、Squirrel 签名校验 | [updates](updates.md) |
 | 打包 | electron-builder、双架构 DMG、签名公证、Windows zip | [packaging](packaging.md) |
 
 ## 改动前

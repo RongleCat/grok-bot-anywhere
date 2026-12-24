@@ -14,11 +14,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         configureMenus()
         picker = PickerWindowController(store: store)
-        composer = ComposerWindowController(store: store)
         picker?.compose = { [weak self] in self?.composeFromTouchBar() }
         store.openComposer = { [weak self] in self?.showComposer() }
         store.onSelection = { [weak self] in self?.picker?.refresh() }
-        composer?.window?.touchBar = picker?.makeTouchBar()
         picker?.window?.touchBar = picker?.makeTouchBar()
         store.onPinChanged = { [weak self] pinned in self?.picker?.setPinned(pinned) }
         store.onHideComposer = { [weak self] in self?.composer?.hide() }
@@ -107,6 +105,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !store.bots.isEmpty else { showLibrary(); return }
         if store.selectedBot == nil, let bot = store.bots.first { store.select(bot) }
         picker?.window?.orderOut(nil)
+        if composer == nil {
+            composer = ComposerWindowController(store: store)
+            composer?.window?.touchBar = picker?.makeTouchBar()
+        }
         composer?.show()
     }
     @objc private func globalCompose() {

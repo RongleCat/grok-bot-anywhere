@@ -85,7 +85,7 @@ final class GrokAvatarRaster: ObservableObject {
     private var jobs: [() async -> Void] = []
     private var pumping = false
     private var stripPoses: [StripPose] = []
-    private var stripSignature = ""
+    var onFrames: (() -> Void)?
     private var stripDirty = false
     private var stripRunning = false
     private var stripFrames: [String: NSImage] = [:]
@@ -96,12 +96,10 @@ final class GrokAvatarRaster: ObservableObject {
     var isReady: Bool { ready }
 
     func start() {
-        guard web == nil else { loadIfNeeded(); return }
+        guard web == nil, let root = GrokAvatarEngine.shared.root, !jobs.isEmpty || !stripPoses.isEmpty else { return }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
-        if let root = GrokAvatarEngine.shared.root {
-            config.setURLSchemeHandler(GrokAvatarScheme(root: root), forURLScheme: GrokAvatarScheme.scheme)
-        }
+        config.setURLSchemeHandler(GrokAvatarScheme(root: root), forURLScheme: GrokAvatarScheme.scheme)
         let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 128, height: 128), configuration: config)
         view.navigationDelegate = RasterNavigation.shared
         view.setValue(false, forKey: "drawsBackground")
@@ -120,12 +118,7 @@ final class GrokAvatarRaster: ObservableObject {
         panel = host
         web = view
         RasterNavigation.shared.onFinish = { [weak self] in self?.didLoad() }
-        loadIfNeeded()
-    }
-
-    func loadIfNeeded() {
-        guard let web, GrokAvatarEngine.shared.root != nil else { return }
-        if web.url != Self.stripPage { web.load(URLRequest(url: Self.stripPage)) }
+        view.load(URLRequest(url: Self.stripPage))
     }
 
     func prefetch(_ bots: [Bot]) {
@@ -134,7 +127,7 @@ final class GrokAvatarRaster: ObservableObject {
 
     func request(shape: String, hex: String) {
         let key = Self.key(shape: shape, hex: hex)
-        guard stills[key] == nil, !inflight.contains(key) else { return }
+        guard !GrokAvatarEngine.shared.failed, stills[key] == nil, !inflight.contains(key) else { return }
         inflight.insert(key)
         enqueue { [weak self] in
             guard let self else { return }
@@ -176,25 +169,39 @@ final class GrokAvatarRaster: ObservableObject {
     func botFrame(_ id: String) -> NSImage? { stripFrames[id] }
 
     func syncStrip(_ poses: [StripPose]) {
-        let signature = poses.map { "\($0.id)|\($0.shape)|\($0.hex)|\($0.state)|\($0.main)" }.joined(separator: "\n")
-        if signature != stripSignature {
-            stripSignature = signature
-            stripPoses = poses
-            stripDirty = true
+        guard poses != stripPoses else { return }
+        stripPoses = poses
+        stripFrames.removeAll()
+        stripDirty = true
+        if poses.isEmpty {
+            // Stop JS avatar animations too. A snapshot already in flight may finish first.
+            if ready {
+                enqueue {
+                    guard self.stripPoses.isEmpty else { return }
+                    _ = await self.runJS("if (window.renderStrip) window.renderStrip({bots: []});", arguments: [:])
+                    self.panel?.orderOut(nil)
+                }
+            }
+            return
         }
-        guard !poses.isEmpty, !stripRunning else { return }
+        start()
+        startStripIfNeeded()
+    }
+
+    private func startStripIfNeeded() {
+        guard ready, !stripPoses.isEmpty, !stripRunning else { return }
         stripRunning = true
         Task { @MainActor in await self.runStrip() }
     }
 
     func acknowledge(_ id: String) {
-        guard id.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil else { return }
+        guard ready, !stripPoses.isEmpty, id.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil else { return }
         enqueue { _ = await self.runJS("if (window.acknowledge) window.acknowledge(id);", arguments: ["id": id]) }
     }
 
     private func runStrip() async {
-        await untilReady()
-        while !Task.isCancelled {
+        defer { stripRunning = false }
+        while !Task.isCancelled, !stripPoses.isEmpty {
             if stripDirty {
                 await enqueueWait {
                     let poses = self.stripPoses
@@ -202,8 +209,8 @@ final class GrokAvatarRaster: ObservableObject {
                     await self.renderStrip(poses)
                 }
             }
-            await enqueueWait { await self.stepAndCapture() }
-            try? await Task.sleep(nanoseconds: 20_000_000)
+            if !stripDirty { await enqueueWait { await self.stepAndCapture() } }
+            if !stripPoses.isEmpty { try? await Task.sleep(nanoseconds: 33_000_000) }
         }
     }
 
@@ -219,6 +226,7 @@ final class GrokAvatarRaster: ObservableObject {
     private func renderStrip(_ poses: [StripPose]) async {
         guard !poses.isEmpty else { return }
         resizeStrip(count: poses.count)
+        if panel?.isVisible == false { panel?.orderFrontRegardless() }
         let bots = poses.map { ["id": $0.id, "shape": $0.shape, "color": $0.hex, "state": $0.state, "main": $0.main] }
         _ = await runJS("""
         const started = Date.now();
@@ -230,13 +238,13 @@ final class GrokAvatarRaster: ObservableObject {
     }
 
     private func stepAndCapture() async {
-        guard !stripPoses.isEmpty else { return }
+        guard !stripDirty, !stripPoses.isEmpty else { return }
         stripStep += 1
         if stripStep % 24 == 0 {
             _ = await runJS("return window.nodNeighbors ? window.nodNeighbors() : '';", arguments: [:])
         }
         _ = await runJS("if (window.stepStrip) window.stepStrip(33);", arguments: [:])
-        guard let image = await snapshotStrip() else { return }
+        guard let image = await snapshotStrip(), !stripDirty else { return }
         slice(image)
     }
 
@@ -284,6 +292,7 @@ final class GrokAvatarRaster: ObservableObject {
             next[pose.id] = bitmap
         }
         stripFrames = next
+        onFrames?()
     }
 
     func captureLive(shape: String, hex: String, state: String, seed: String) async -> NSImage? {
@@ -307,6 +316,7 @@ final class GrokAvatarRaster: ObservableObject {
         waiters.removeAll()
         waiting.forEach { $0.resume() }
         pump()
+        startStripIfNeeded()
     }
 
     private func untilReady() async {
@@ -316,6 +326,7 @@ final class GrokAvatarRaster: ObservableObject {
 
     private func enqueue(front: Bool = false, _ job: @escaping () async -> Void) {
         if front { jobs.insert(job, at: 0) } else { jobs.append(job) }
+        if web == nil { start() }
         pump()
     }
 

@@ -1,4 +1,4 @@
-import {app,BrowserWindow,ipcMain,utilityProcess,safeStorage,shell,dialog,nativeTheme,Menu,Notification,globalShortcut,screen,Tray,nativeImage,clipboard,TouchBar} from 'electron';
+import {app,autoUpdater as nativeAutoUpdater,BrowserWindow,ipcMain,utilityProcess,safeStorage,shell,dialog,nativeTheme,Menu,Notification,globalShortcut,screen,Tray,nativeImage,clipboard,TouchBar} from 'electron';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
@@ -13,11 +13,14 @@ import {NativeCompanion} from './companion.mjs';
 import {existsSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {ShareMenu} from './share-menu.mjs';
+import {UpdateManager} from './updater.mjs';
 import {captureMenuIcons} from './menu-icons.mjs';
 import {MenuReconciler} from '../share/reconciler.mjs';
 import {menuHostTemplate,sharingApplicationPath} from '../share/host-path.mjs';
 import {shareHandoff} from '../share/handoff.mjs';
-import {pickerBots} from '../share/picker.mjs';
+import {pickerBots,openShareBatch} from '../share/picker.mjs';
+import {monitorInbox} from '../service/inbox-monitor.mjs';
+import {composerState} from './window-state.mjs';
 import {SaveInbox} from '../share/save.mjs';
 import {frontmostFiles,prepareExplorerSelection,regularFiles,stopExplorerSelection,warmExplorerSelection} from './selection.mjs';
 import {menuEntries} from '../share/model.mjs';
@@ -38,7 +41,7 @@ const smoke=process.argv.includes('--smoke-test');
 const preview=smoke||process.argv.includes('--preview');
 const backgroundShare=process.argv.includes('--share-intake');
 const quietLaunch=backgroundShare||process.argv.includes('--explorer-forward')||process.argv.some(arg=>String(arg).includes('grokbotanywhere://'));
-let window,floatWindow,avatarWindow,pickerWindow,worker,rpc,vault,legacyVault,companion,shareMenu,menuReconciler,saveInbox,localApi,localApiInfo,temporaryRoot,tray,quitting=false,accountBusy=false,finderRefreshTimer=null,suppressActivate=false,composerReadyState=null;
+let window,floatWindow,avatarWindow,pickerWindow,worker,rpc,vault,legacyVault,companion,shareMenu,menuReconciler,saveInbox,localApi,localApiInfo,temporaryRoot,tray,updater,quitting=false,accountBusy=false,saveMonitor=null,initializing=true,sendId=null,suppressActivate=false,composerReadyState=null;
 let openAtLogin=false,loginItemKnown=false,explorerMenu=true,explorerSettled=false,touchBarPinned=false,touchBarSelection='',touchBarKey='';
 let savePrefs={enabled:false,mode:'default',defaultDir:'',lastDir:''};
 if(preview){temporaryRoot=mkdtempSync(join(tmpdir(),'grok-anywhere-preview-'));app.setPath('userData',temporaryRoot);app.setPath('sessionData',temporaryRoot);}
@@ -49,10 +52,29 @@ const pendingSharedComposers=new Set();let openingSharedComposer=false,shortcuts
 const pendingLinks=[];let deeplinkReady=false,deeplinkChain=Promise.resolve();
 const registeredShortcuts=new Map();
 const zh=app.getLocale?.().startsWith('zh');
-const notify=(event,data)=>{const payload={event,data};for(const target of [window,floatWindow,avatarWindow,pickerWindow])if(target&&!target.isDestroyed())target.webContents.send('anywhere:event',payload);};
+function sendEvent(target,event,data){
+  if(target&&!target.isDestroyed())target.webContents.send('anywhere:event',{event,data});
+}
+function notify(event,data){
+  if(!event.startsWith('composer-'))sendEvent(window,event,data);
+  if(event==='composer'||event.startsWith('composer-'))sendEvent(floatWindow,event,data);
+  if(event==='composer'||event==='composer-show')sendEvent(avatarWindow,event,event==='composer'?{botId:data.botId}:data);
+  if(event==='composer'||event==='composer-clear')sendEvent(pickerWindow,event,{});
+}
+function pushComposerState(state){
+  if(!floatWindow||floatWindow.isDestroyed()||!floatWindow.isVisible())return;
+  sendEvent(floatWindow,'state',composerState(state,{card:true,sendId}));
+  if(!composerBar)sendEvent(avatarWindow,'state',composerState(state));
+  if(pickerOpen)sendEvent(pickerWindow,'state',composerState(state));
+}
 const cliPublic=()=>({enabled:!!cliStatus.enabled,command:cliStatus.command??'',localCommand:cliStatus.localCommand??'',skillsPath:cliStatus.skillsPath??'',claudeLinked:!!cliStatus.claudeLinked,credential:!!cliStatus.credential,error:cliStatus.error??''});
-const publicState=()=>({...latestState,activeBotId,composerPrefs,host:{platform:process.platform,locale:app.getLocale(),material:windowMaterial,companion:!!companion?.ready,preview,issue:hostIssue,openAtLogin,explorerMenu,touchBarPinned,menu:shareMenu?.status??{available:false,needsUpdate:true,registered:0},cli:cliPublic(),save:savePublic()}});
-const update=()=>{notify('state',publicState());refreshTouchBar();};
+const publicState=()=>({...latestState,activeBotId,composerPrefs,host:{platform:process.platform,locale:app.getLocale(),material:windowMaterial,companion:!!companion?.ready,preview,issue:hostIssue,openAtLogin,explorerMenu,touchBarPinned,menu:shareMenu?.status??{available:false,needsUpdate:true,registered:0},cli:cliPublic(),save:savePublic(),update:updater?.publicState()??null}});
+function update(){
+  const state=publicState();
+  if(smoke||window&&!window.isDestroyed()&&window.isVisible()&&!window.isMinimized())sendEvent(window,'state',state);
+  pushComposerState(state);
+  refreshTouchBar();
+}
 const issue=code=>{if(!code||code==='ACCOUNT_BUSY')return;hostIssue=code;update();};
 const errorCode=error=>/^[A-Z][A-Z0-9_]{1,70}$/.test(error?.message??'')?error.message:'OPERATION_FAILED';
 
@@ -82,7 +104,10 @@ function loadSavePrefs(){
   if(typeof savePrefs.lastDir!=='string'||!isAbsolute(savePrefs.lastDir))savePrefs.lastDir='';
 }
 function saveSavePrefs(){try{writeFileSync(join(app.getPath('userData'),'save-prefs.json'),JSON.stringify(savePrefs));}catch{}}
-function menuState(){return {...latestState,saveToLocal:savePrefs.enabled===true};}
+function menuState(){
+  const {account,accounts,accountBusy,bots,recipients}=latestState;
+  return {account,accounts,accountBusy,bots,recipients,saveToLocal:savePrefs.enabled===true};
+}
 async function chooseSaveDirectory(kind='default'){
   if(preview)throw new Error('PREVIEW_ONLY');
   try{app.focus({steal:true});}catch{}
@@ -117,9 +142,19 @@ function ensureSaveInbox(){
   });
   return saveInbox;
 }
-async function drainSaveInbox(){
-  if(preview)return;
-  try{const inbox=ensureSaveInbox();await inbox?.initialize();await inbox?.drain();}catch(error){issue(errorCode(error));}
+async function syncSaveMonitor(){
+  if(preview||process.platform!=='darwin'||quitting||!savePrefs.enabled){
+    saveMonitor?.close();saveMonitor=null;
+    return;
+  }
+  if(saveMonitor){saveMonitor.request();return;}
+  const inbox=ensureSaveInbox();
+  try{
+    await inbox.initialize();
+    if(!saveMonitor&&savePrefs.enabled&&!quitting)saveMonitor=monitorInbox({
+      directories:[join(inbox.root,'Ready')],drain:()=>inbox.drain(),onError:error=>issue(errorCode(error))
+    });
+  }catch(error){issue(errorCode(error));}
 }
 function findBot(botId,accountId){
   return (latestState.bots??[]).find(bot=>bot.id===botId&&(!accountId||bot.accountId===accountId))??null;
@@ -280,7 +315,7 @@ function acceptDeeplink(raw){
 }
 // A Windows share names a batch, not a Bot: read the batch the helper wrote,
 // show the frameless picker, and run the same receive/submit path the composer
-// uses. Cancelling (Esc, blur, or the button) discards the batch.
+// uses. Once intake starts, it owns the files even if the picker loses focus.
 let sharePickerWindow=null,sharePending=null;
 function ensureSharePickerWindow(){
   if(sharePickerWindow&&!sharePickerWindow.isDestroyed())return sharePickerWindow;
@@ -289,27 +324,29 @@ function ensureSharePickerWindow(){
     fullscreenable:false,skipTaskbar:true,alwaysOnTop:true,show:false,hasShadow:true,backgroundColor:'#00000000',
     webPreferences:{preload:join(here,'../preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true}
   });
-  sharePickerWindow.on('closed',()=>{sharePickerWindow=null;});
-  sharePickerWindow.on('blur',()=>{if(sharePending)void cancelShare();});
-  void sharePickerWindow.loadFile(join(here,'../../out/share-picker.html'));
-  return sharePickerWindow;
+  const panel=sharePickerWindow;
+  const dismiss=()=>{if(sharePickerWindow===panel)cancelShare();};
+  panel.on('closed',dismiss);
+  panel.on('blur',dismiss);
+  void panel.loadFile(join(here,'../../out/share-picker.html'));
+  return panel;
 }
 function closeSharePicker(){
   const target=sharePickerWindow;
   sharePickerWindow=null;
   if(target&&!target.isDestroyed())target.close();
 }
-function dropShareBatch(){
-  if(!sharePending)return;
-  try{rmSync(sharePending.dir,{recursive:true,force:true});}catch{}
+function cancelShare(){
+  const pending=sharePending;
   sharePending=null;
+  closeSharePicker();
+  void pending?.cancel();
 }
-function cancelShare(){closeSharePicker();dropShareBatch();}
 async function openSharePicker(batch){
-  const dir=join(app.getPath('userData'),'share-pending',batch);
-  let manifest;
-  try{manifest=JSON.parse(readFileSync(join(dir,'manifest.json'),'utf8'));}catch{return;}
-  sharePending={dir,batch,manifest,files:(manifest.files??[]).map(file=>file.path).filter(Boolean),text:manifest.text??''};
+  const pending=await openShareBatch(app.getPath('userData'),batch);
+  if(!pending)return;
+  if(sharePending)cancelShare();
+  sharePending=pending;
   const panel=ensureSharePickerWindow();
   panel.show();
   panel.focus();
@@ -331,8 +368,9 @@ function sharePickerPayload(){
   return {bots,fileCount:sharePending.files.length};
 }
 async function confirmShare(botId){
-  if(!sharePending)return {ok:false};
-  const {files,text,dir}=sharePending;
+  const pending=sharePending;
+  if(!pending)return {ok:false};
+  const {files,text}=pending;
   // The Bot decides where this lands: "先放进输入框" must open the composer,
   // only a direct Bot submits straight away.
   const bot=findBot(botId);
@@ -340,12 +378,14 @@ async function confirmShare(botId){
   const recipient=(latestState.recipients??[]).find(row=>row.botId===botId&&(!row.accountId||row.accountId===bot.accountId));
   const mode=recipient?.mode==='direct'?'direct':'compose';
   try{
-    const receipt=await rpc.call('receive',{accountId:bot.accountId,botId,source:'wechat',text,files,manual:mode!=='direct'},RECEIVE_TIMEOUT);
+    const receipt=await pending.receive(()=>rpc.call('receive',{accountId:bot.accountId,botId,source:'wechat',text,files,manual:mode!=='direct'},RECEIVE_TIMEOUT));
+    if(!receipt)return {ok:false};
+    if(sharePending===pending)cancelShare();
     if(mode==='direct'){
       // receive() already sends direct receipts when the account is connected.
       // Submit only when it could not start (offline/transition), or the same
       // receipt is submitted twice and the second call reports a false failure.
-      const result=receipt.status==='needs-input'?await rpc.call('submit',{id:receipt.id,text,files},0):receipt;
+      const result=receipt.status==='needs-input'?await rpc.call('submit',{id:receipt.id,text},0):receipt;
       if(result.status!=='sent'){
         issue(result.status==='unconfirmed'?'SEND_UNCONFIRMED':result.status==='expired'?'SEND_EXPIRED':'SEND_FAILED');
         return {ok:false};
@@ -354,11 +394,8 @@ async function confirmShare(botId){
       // openComposer owns revealing and focusing the composer now.
       await openComposer(botId,receipt);
     }
-    try{rmSync(dir,{recursive:true,force:true});}catch{}
-    sharePending=null;
-    closeSharePicker();
     return {ok:true};
-  }catch(error){issue(errorCode(error));return {ok:false};}
+  }catch(error){if(sharePending===pending)cancelShare();issue(errorCode(error));return {ok:false};}
 }
 async function handleDeeplink(raw){
   if(preview)return;
@@ -490,7 +527,7 @@ function placePicker(width,height){
 }
 function hideFloat({clearAttachments=false}={}){
   keepFloatOpen=false;
-  composerBar=false;
+  composerBar=false;sendId=null;
   suppressActivate=true;
   setTimeout(()=>{suppressActivate=false;},400);
   pickerOpen=false;
@@ -534,7 +571,7 @@ async function ensureFloat(){
   for(const target of [floatWindow,avatarWindow,pickerWindow]){if(traits.alwaysOnTop){if(mac)target.setAlwaysOnTop(true,'floating');else target.setAlwaysOnTop(true);}try{target.setVisibleOnAllWorkspaces(true,{visibleOnFullScreen:true,skipTransformProcessType:true});}catch{target.setVisibleOnAllWorkspaces(true);}}
   avatarWindow.setIgnoreMouseEvents(true);
   wireFloat(floatWindow,'Composer');wireFloat(avatarWindow,'Avatar');wireFloat(pickerWindow,'Picker');
-  floatWindow.on('blur',()=>{setTimeout(()=>{if(suspendFloatDismiss||keepFloatOpen||!composerPrefs.dismissOnOutside||Date.now()-floatShownAt<500)return;const focused=BrowserWindow.getFocusedWindow();if(floatWindow?.isFocused()||focused===pickerWindow||focused===avatarWindow)return;hideFloat({clearAttachments:true});},120);});
+  floatWindow.on('blur',()=>{setTimeout(()=>{if(suspendFloatDismiss||keepFloatOpen||!composerPrefs.dismissOnOutside||Date.now()-floatShownAt<1500)return;const focused=BrowserWindow.getFocusedWindow();if(floatWindow?.isFocused()||focused===pickerWindow||focused===avatarWindow)return;hideFloat({clearAttachments:true});},120);});
   // The card is frameless but draggable from its grip. Programmatic placement
   // also emits move; only a different position means the user moved it.
   floatWindow.on('move',()=>{
@@ -604,9 +641,7 @@ async function openComposer(botId,receipt,options={}){
   if(account?.busy)throw new Error('ACCOUNT_BUSY');
   if(receipt&&(receipt.accountId!==bot.accountId||receipt.botId!==botId))throw new Error('RECEIPT_SCOPE_MISMATCH');
   const mainWasVisible=!!window&&!window.isDestroyed()&&window.isVisible();
-  const dismissWasSuspended=suspendFloatDismiss;
   keepFloatOpen=options.keepOpen===true;
-  suspendFloatDismiss=true;
   if(!mainWasVisible)hideDock();
   const generation=++composeGeneration;
   const preparing=options.preparing??null;
@@ -625,10 +660,11 @@ async function openComposer(botId,receipt,options={}){
   activeBotId=botId;
   const draftText=typeof options.text==='string'?options.text:undefined;
   const attachToken=deferFiles?generation:0;
-  composerBar=false;
+  composerBar=false;sendId=null;
   pendingFloat=receipt?{id:receipt.id,accountId:bot.accountId,botId,text:receipt.text??'',title:receipt.title??'',files:(receipt.files??[]).map(({name,bytes},index)=>({name,bytes,index})),botName:receipt.botName??bot.name}:preparing?{accountId:bot.accountId,botId,text:'',preparing,botName:bot.name}:{accountId:bot.accountId,botId,focus:true,localPaths,...attachToken?{attachToken}:{},...draftText!==undefined?{text:draftText}:{}};
   composerReadyState={generation,card:null,avatar:false};
   const float=await ensureFloat();
+  if(generation!==composeGeneration)return {ok:true};
   const entering=!float.isVisible();
   placeFloat(368,110);
   if(entering){try{float.setOpacity(0);avatarWindow?.setOpacity(0);}catch{}}
@@ -646,6 +682,7 @@ async function openComposer(botId,receipt,options={}){
   if(!mainVisible)hideDock();
   setTimeout(()=>{suppressActivate=false;},400);
   layoutExtras();
+  pushComposerState(publicState());
   notify('composer',pendingFloat);
   const ready=await waitForComposerReady(generation);
   if(generation!==composeGeneration)return {ok:true};
@@ -659,7 +696,6 @@ async function openComposer(botId,receipt,options={}){
   float.focus();
   notify('composer-focus',{});
   if(!mainVisible)setTimeout(hideDock,120);
-  setTimeout(()=>{suspendFloatDismiss=dismissWasSuspended;},1500);
   setTimeout(()=>{try{float.setOpacity(1);avatarWindow?.setOpacity(1);}catch{}},20);
   if(prepared){
     const token=attachToken;
@@ -701,12 +737,14 @@ async function sendDraft(botId,text,files,receiptId,remoteKeep,accountId){
     const selected=Array.isArray(remoteKeep)?new Set(remoteKeep.filter(index=>Number.isSafeInteger(index)&&index>=0)):null;
     const kept=selected?item.files.filter((_file,index)=>selected.has(index)):item.files;
     const merged=selected?[...kept.map(file=>file.path),...extra]:(extra.length?[...item.files.map(file=>file.path),...extra]:undefined);
+    sendId=receiptId;
     const result=await rpc.call('submitAsync',{id:receiptId,text,...merged?{files:merged}:selected?{files:[]}:{}},0);
     pendingFloat=null;
     return {id:result.id,status:'sending',error:null};
   }
   if(!text.trim()&&!extra.length)throw new Error('RECEIPT_EMPTY');
   const created=await rpc.call('receive',{accountId:bot.accountId,botId,source:'drop',manual:true,text,files:extra},RECEIVE_TIMEOUT);
+  sendId=created.id;
   const result=await rpc.call('submitAsync',{id:created.id,text},0);
   pendingFloat=null;
   return {id:result.id,status:'sending',error:null};
@@ -789,25 +827,6 @@ async function copyDiagnostics(){
   clipboard.writeText(text);
   return {copied:true,characters:text.length};
 }
-async function refreshFinderMenu(){
-  if(process.platform!=='darwin')return;
-  try{await runProcess('/usr/bin/killall',['Finder'],{timeout:8000});}catch{}
-}
-function scheduleFinderRefresh(delay=1200){
-  if(process.platform!=='darwin'||preview||smoke)return;
-  clearTimeout(finderRefreshTimer);
-  finderRefreshTimer=setTimeout(()=>{finderRefreshTimer=null;void refreshFinderMenu();},delay);
-}
-async function refreshFinderIfStale(){
-  if(process.platform!=='darwin'||preview||smoke||!shareMenu)return;
-  try{
-    const pid=(await runProcess('/usr/bin/pgrep',['-x','Finder'])).stdout.trim().split('\n')[0];
-    const started=Date.parse((await runProcess('/bin/ps',['-o','lstart=','-p',pid])).stdout.trim());
-    const state=await stat(join(shareMenu.root,'menu-state.json'));
-    if(Number.isFinite(started)&&started<state.mtimeMs)scheduleFinderRefresh();
-  }catch{}
-}
-
 const LOCAL_API_METHODS=[
  'app.status','app.show','api.methods',
  'accounts.list','accounts.get','accounts.add','accounts.refresh','accounts.check','accounts.uncheck','accounts.remove',
@@ -986,7 +1005,17 @@ async function startCompanion(){
 }
 async function dispatch(method,p){
   switch(method){
-    case 'state':return publicState();
+    case 'update.status':return {update:updater.publicState()};
+    case 'update.check':return {update:await updater.check()};
+    case 'update.download':return {update:await updater.download()};
+    case 'update.install':updater.install();return {ok:true};
+    case 'update.releaseNotes':await updater.openReleasePage();return {ok:true};
+    case 'state':{
+      const state=publicState();
+      if(ipcSender&&ipcSender===floatWindow?.webContents)return composerState(state,{card:true,sendId});
+      if(ipcSender&&(ipcSender===pickerWindow?.webContents||ipcSender===avatarWindow?.webContents))return composerState(state);
+      return state;
+    }
     case 'sharePickerData':return sharePickerPayload();
     case 'sharePickerConfirm':return confirmShare(p.botId);
     case 'sharePickerCancel':cancelShare();return {ok:true};
@@ -1059,7 +1088,7 @@ async function dispatch(method,p){
       if(typeof p.enabled==='boolean')savePrefs.enabled=p.enabled;
       if(p.mode==='default'||p.mode==='choose')savePrefs.mode=p.mode;
       if(typeof p.defaultDir==='string'&&isAbsolute(p.defaultDir))savePrefs.defaultDir=p.defaultDir;
-      saveSavePrefs();update();
+      saveSavePrefs();update();await syncSaveMonitor();
       if(shareMenu&&menuReconciler){menuReconciler.request(menuState());await menuReconciler.flush().catch(()=>{});}
       return {save:savePublic(),menu:shareMenu?.status??null};
     }
@@ -1103,6 +1132,7 @@ async function dispatch(method,p){
       else{composerBar=false;placeFloat(p.width,p.height);}
       return {ok:true};
     case 'syncPicker':{
+      if(p.open&&!pickerOpen)sendEvent(pickerWindow,'state',composerState(publicState()));
       pickerOpen=!!p.open;
       if(pickerWindow&&!pickerWindow.isDestroyed())pickerWindow.webContents.send('anywhere:event',{event:'picker',data:{open:pickerOpen,index:p.index|0}});
       layoutExtras();return {ok:true};
@@ -1147,9 +1177,19 @@ async function dispatch(method,p){
   }
 }
 function serviceEvent(message){
+  if(message.event==='upload.progress'){
+    const {id,accountId,progress}=message.data;
+    const receipt=latestState.inbox?.find(row=>row.id===id&&row.accountId===accountId);
+    if(!receipt||receipt.phase!=='uploading')return;
+    receipt.progress=progress;
+    if(sendId===id&&floatWindow&&!floatWindow.isDestroyed()&&floatWindow.isVisible()){
+      sendEvent(floatWindow,'state',composerState(publicState(),{card:true,sendId}));
+    }
+    return;
+  }
   if(message.event==='state'){
     latestState=message.data;applyShortcuts(latestState.shortcuts);update();
-    if(menuReconciler)menuReconciler.request(menuState());
+    if(menuReconciler&&!initializing)menuReconciler.request(menuState());
     if(process.platform==='win32')syncExplorer();
     if(companion?.ready)void companion.call('state',latestState).catch(()=>{});
     if(pendingSharedComposers.size)void flushSharedComposers();
@@ -1224,6 +1264,7 @@ async function createWindow(){
   window.on('close',event=>{if(windowCloseAction({quitting,smoke,hasTray:!!tray})==='hide'){event.preventDefault();window.hide();setTimeout(hideDock,50);}});
   for(const name of ['maximize','unmaximize','focus','blur'])window.on(name,pushWindowState);
   window.on('show',showDock);
+  for(const name of ['show','restore'])window.on(name,()=>sendEvent(window,'state',publicState()));
   window.webContents.on('did-finish-load',pushWindowState);
   window.on('session-end',()=>{quitting=true;});
   window.once('ready-to-show',()=>{
@@ -1243,7 +1284,7 @@ if(!app.requestSingleInstanceLock({argv:process.argv})&&!smoke){app.quit();}else
   const link=(argv??[]).map(item=>String(item).trim().replace(/^"(.*)"$/,'$1')).find(item=>item.startsWith('grokbotanywhere://'));
   if(forward){forward.argv=argv;explorerBatch.push(forward);}
   if(link){if(!window||window.isDestroyed()||!window.isVisible())hideDock();acceptDeeplink(link);}
-  if(argv.includes('--share-intake'))void drainSaveInbox();
+  if(argv.includes('--share-intake'))saveMonitor?.request();
   if(forward||link||argv.includes('--share-intake')||openedAsLoginItem({argv:argv}))return;
   showMainWindow();
  });
@@ -1269,10 +1310,12 @@ if(!app.requestSingleInstanceLock({argv:process.argv})&&!smoke){app.quit();}else
     if(existsSync(join(template,'Contents/MacOS/GrokBotMenuHost'))){
       shareMenu=new ShareMenu({root:join(app.getPath('userData'),'ShareInbox'),template,applicationsRoot:join(homedir(),'Applications'),applicationPath:sharingApplicationPath({packaged:app.isPackaged,appPath:app.getAppPath(),execPath:process.execPath}),locale:app.getLocale(),onChange:()=>{if(!shareMenu.status.needsUpdate&&hostIssue==='MENU_UPDATE_FAILED')hostIssue=null;update();}});
       await shareMenu.initialize();
-      await shareMenu.elect().catch(()=>{});
       menuReconciler=new MenuReconciler({
         sync:state=>shareMenu.sync(state),publish:state=>shareMenu.sync(state),needsUpdate:()=>shareMenu.status.needsUpdate,
-        update:async(state,isCurrent,force)=>{const avatarPage=app.isPackaged?join(process.resourcesPath,'native/avatar/index.html'):join(here,'../../out/native-avatar/index.html');const icons=await captureMenuIcons(state,avatarPage);if(!isCurrent())return;const result=await shareMenu.update(state,icons,{isCurrent,force});if(result)scheduleFinderRefresh();return result;},
+        update:(state,isCurrent,force)=>{
+          const avatarPage=app.isPackaged?join(process.resourcesPath,'native/avatar/index.html'):join(here,'../../out/native-avatar/index.html');
+          return shareMenu.update(state,changed=>captureMenuIcons(state,avatarPage,changed),{isCurrent,force});
+        },
         onError:error=>{
           if(['MENU_SUPERSEDED','MENU_UPDATE_BUSY','ACCOUNT_BUSY'].includes(error?.message))return;
           shareMenu.status.error='MENU_UPDATE_FAILED';
@@ -1304,11 +1347,10 @@ if(!app.requestSingleInstanceLock({argv:process.argv})&&!smoke){app.quit();}else
     if(account?.connected&&account.account?.id){await vault.save(account.account.id,legacyCredentials);await legacyVault.remove().catch(()=>{});}
   }
   applyShortcuts(latestState.shortcuts);
-  void drainSaveInbox();
-  setInterval(()=>void drainSaveInbox(),2000);
+  initializing=false;
   if(menuReconciler)menuReconciler.request(menuState());
-  void refreshFinderIfStale();
   nativeTheme.themeSource=latestState.theme;
+  updater=new UpdateManager({preview,notify:next=>notify('update',next)});
   ipcMain.handle('anywhere:call',async(event,method,params)=>{
     if(!trusted(event))return {error:'UNTRUSTED_SENDER'};
     ipcSender=event.sender;
@@ -1332,11 +1374,15 @@ if(!app.requestSingleInstanceLock({argv:process.argv})&&!smoke){app.quit();}else
     {label:zh?'文件':'File',submenu:[{label:zh?'显示主窗口':'Show window',click:()=>showMainWindow()},{label:zh?'关闭窗口':'Close window',accelerator:'CmdOrCtrl+W',click:()=>{if(window&&!window.isDestroyed())window.close();}},...(process.platform!=='darwin'?[{role:'quit'}]:[])]},
     {role:'editMenu'},{role:'windowMenu'}]);Menu.setApplicationMenu(menu);}
   await createWindow();
+  void syncSaveMonitor();
   ensureTray();
   applyAppIcon();
   await startCompanion();
+  updater.start();
   if(smoke){
     const result=await window.webContents.executeJavaScript(`new Promise((resolve,reject)=>{const start=Date.now();const tick=()=>{if(document.documentElement.dataset.ready==='true')resolve({title:document.title,headings:[...document.querySelectorAll('h1')].map(e=>e.textContent)});else if(Date.now()-start>10000)reject(new Error('RENDERER_NOT_READY'));else setTimeout(tick,50);};tick();})`);
+    const {update:status}=await window.webContents.executeJavaScript('window.anywhere.updateStatus()');
+    if(status?.supported!==false||status.currentVersion!==app.getVersion()||status.reason!==(process.platform==='darwin'?'PREVIEW':'PLATFORM'))throw new Error('UPDATE_IPC_FAILED');
     const artifactRoot=app.isPackaged?join(temporaryRoot,'artifacts'):join(here,'../../artifacts');await mkdir(artifactRoot,{recursive:true});
     const avatarStats=await window.webContents.executeJavaScript(`new Promise((resolve,reject)=>{const start=Date.now();const check=()=>{const nodes=[...document.querySelectorAll('.avatar')];if(nodes.length&&nodes.every(n=>n.shadowRoot?.querySelector('svg')))resolve({avatarCount:nodes.length});else if(Date.now()-start>8000)reject(new Error('AVATARS_NOT_PAINTED'));else setTimeout(check,40);};check();})`);
     await writeFile(join(artifactRoot,'bots.png'),(await window.webContents.capturePage()).toPNG());
@@ -1354,9 +1400,10 @@ if(!app.requestSingleInstanceLock({argv:process.argv})&&!smoke){app.quit();}else
     await window.webContents.executeJavaScript(`(async()=>{document.querySelector('.nav-button[data-page="inbox"]').click();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));})()`);
     await writeFile(join(artifactRoot,'inbox.png'),(await window.webContents.capturePage()).toPNG());
     await openComposer(botId,receipt);
-    await floatWindow.webContents.executeJavaScript(`new Promise((resolve,reject)=>{const start=Date.now();const tick=()=>{if(document.querySelector('textarea.composer-input')&&document.querySelector('.float-avatar .avatar'))resolve(true);else if(Date.now()-start>8000)reject(new Error('FLOAT_NOT_READY'));else setTimeout(tick,40);};tick();})`);
+    await floatWindow.webContents.executeJavaScript(`new Promise((resolve,reject)=>{const start=Date.now();const tick=()=>{if(document.querySelector('textarea.composer-input'))resolve(true);else if(Date.now()-start>8000)reject(new Error('FLOAT_NOT_READY'));else setTimeout(tick,40);};tick();})`);
     const floatControls=await floatWindow.webContents.executeJavaScript(`({composerCount:document.querySelectorAll('textarea.composer-input').length,avatarCount:document.querySelectorAll('.float-avatar .avatar').length})`);
-    if(floatControls.composerCount!==1||floatControls.avatarCount!==1)throw new Error('FLOAT_UI_FAILED');
+    const avatarReady=await avatarWindow.webContents.executeJavaScript(`new Promise((resolve,reject)=>{const start=Date.now();const tick=()=>{const nodes=document.querySelectorAll('.float-avatar .avatar');if(nodes.length===1&&nodes[0].shadowRoot?.querySelector('svg'))resolve(true);else if(Date.now()-start>8000)reject(new Error('FLOAT_AVATAR_NOT_READY'));else setTimeout(tick,40);};tick();})`);
+    if(floatControls.composerCount!==1||floatControls.avatarCount!==0||!avatarReady)throw new Error('FLOAT_UI_FAILED');
     await writeFile(join(artifactRoot,'composer.png'),(await floatWindow.webContents.capturePage()).toPNG());
     hideFloat();
     const controls=await window.webContents.executeJavaScript(`({composerCount:document.querySelectorAll('textarea.composer-input').length,receiptCount:document.querySelectorAll('article').length})`);
@@ -1384,7 +1431,9 @@ app.on('activate',()=>{
  showMainWindow();
 });
 app.on('window-all-closed',()=>{if(smoke)app.quit();});
+// Squirrel closes the windows before app.before-quit. Allow the tray window to close.
+if(process.platform==='darwin')nativeAutoUpdater.on('before-quit-for-update',()=>{quitting=true;});
 app.on('session-end',()=>{quitting=true;});
-app.on('before-quit',()=>{quitting=true;if(tray){tray.destroy();tray=null;}stopExplorerSelection();unregisterShortcuts();menuReconciler?.close();saveInbox?.stop();void localApi?.close();companion?.stop();worker?.kill();rpc?.close();});
+app.on('before-quit',()=>{quitting=true;if(tray){tray.destroy();tray=null;}stopExplorerSelection();unregisterShortcuts();menuReconciler?.close();saveMonitor?.close();saveInbox?.stop();void localApi?.close();companion?.stop();updater?.stop();worker?.kill();rpc?.close();});
 // Preview data uses an OS temporary directory. Do not delete Chromium's cache
 // while its helper processes are still shutting down.

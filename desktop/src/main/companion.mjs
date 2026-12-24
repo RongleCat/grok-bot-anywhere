@@ -1,3 +1,5 @@
+import {isDeepStrictEqual} from 'node:util';
+import {companionState} from './window-state.mjs';
 import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {RpcClient} from './rpc.mjs';
@@ -5,6 +7,7 @@ import {RpcClient} from './rpc.mjs';
 export class NativeCompanion {
   constructor({executable,avatarRoot,onRequest,onEvent=()=>{},smoke=false}){Object.assign(this,{executable,avatarRoot,onRequest,onEvent,smoke});this.ready=false;}
   async start(){
+    this.lastState=null;
     this.child=spawn(this.executable,['--companion'],{stdio:['pipe','pipe','pipe'],env:{...process.env,GROK_BOT_AVATAR_ROOT:this.avatarRoot,...this.smoke?{GROK_ANYWHERE_SMOKE:'1'}:{}}});
     this.child.stderr.resume();
     this.rpc=new RpcClient({send:request=>this.child.stdin.write(JSON.stringify(request)+'\n'),onEvent:message=>this.onEvent(message)});
@@ -30,6 +33,17 @@ export class NativeCompanion {
     });
   }
   reply(value){if(this.child&&!this.child.killed)this.child.stdin.write(JSON.stringify(value)+'\n');}
-  call(method,params){if(!this.ready)return Promise.reject(new Error('NATIVE_COMPOSER_UNAVAILABLE'));return this.rpc.call(method,params);}
+  call(method,params){
+    if(!this.ready)return Promise.reject(new Error('NATIVE_COMPOSER_UNAVAILABLE'));
+    if(method!=='state')return this.rpc.call(method,params);
+    const next=companionState(params);
+    if(isDeepStrictEqual(next,this.lastState))return this.stateDelivery;
+    this.lastState=next;
+    this.stateDelivery=this.rpc.call(method,next).catch(error=>{
+      if(this.lastState===next)this.lastState=null;
+      throw error;
+    });
+    return this.stateDelivery;
+  }
   stop(){this.ready=false;this.rpc?.close();this.child?.stdin.end();this.child?.kill();}
 }

@@ -19,7 +19,8 @@
 | `explorer-menu.json` | Windows Explorer 菜单开关 | 可删 |
 | `login-item.json` | 登录项偏好 | 可删 |
 | `touchbar.json` | Touch Bar pin | 可删 |
-| `share menu state`（应用内部） | 宿主路径、槽位、generation | 不要手改；用设置里的更新 |
+| `ShareMenu.noindex/`（macOS） | 已启用的分享宿主 | 通过设置关闭对应分享项 |
+| `ShareInbox/menu-state.json` | 宿主路径、槽位、generation | 不要手改；用设置里的更新 |
 | `logs/explorer-forward.log` | Windows 拒绝记录（脱敏） | 可删 |
 | `ShareInbox/menu-update.log` | 分享菜单更新失败的错误码/堆栈/命令 stderr | 可删；报障时附上 |
 | `artifacts/`（开发） | smoke 截图 | 可删 |
@@ -27,6 +28,7 @@
 macOS 根：`~/Library/Application Support/Grok Bot Anywhere/`
 Windows 根：`%APPDATA%\Grok Bot Anywhere\`
 预览模式：系统临时目录，退出即删。
+macOS 应用内更新缓存：`~/Library/Caches/grok-bot-anywhere-updater/`（可删；下次检查会重新下载）。
 
 ## 凭据
 

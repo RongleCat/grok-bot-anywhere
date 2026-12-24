@@ -14,7 +14,7 @@
 <a href="docs/platforms/linux.md"><img src="https://img.shields.io/badge/Linux-not%20supported-lightgrey?logo=linux&logoColor=black" alt="Linux not supported"></a>
 <a href="desktop/package.json"><img src="https://img.shields.io/badge/Electron-45-47848F?logo=electron&logoColor=white" alt="Electron 45"></a>
 <a href="package.json"><img src="https://img.shields.io/badge/Node-%E2%89%A522.13-339933?logo=nodedotjs&logoColor=white" alt="Node 22.13+"></a>
-<a href="https://github.com/RongleCat/grok-bot-anywhere/releases/tag/v0.1.5"><img src="https://img.shields.io/badge/release-0.1.5-orange" alt="0.1.5"></a>
+<a href="https://github.com/RongleCat/grok-bot-anywhere/releases/tag/v0.1.6"><img src="https://img.shields.io/badge/release-0.1.6-orange" alt="0.1.6"></a>
 <a href="docs/README.md"><img src="https://img.shields.io/badge/docs-LLM%20wiki-2f6feb" alt="Docs"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT"></a>
 </p>
@@ -95,7 +95,9 @@ Windows 没有 Swift 伴侣和微信分享宿主；可用 Explorer 右键、拖�
 
 ### 安装包
 
-0.1.5 的下载与安装见 [用户操作文档](https://jcng5q8n0f3z.feishu.cn/wiki/HwHmwM4dcidx8Wko50QcJlgGnyd)，也可以从 [GitHub Release](https://github.com/RongleCat/grok-bot-anywhere/releases/tag/v0.1.5) 下载；变更见 [更新说明](docs/updates/0.1.5.md)。也可以从源码构建：
+从 [GitHub Release 下载 0.1.6](https://github.com/RongleCat/grok-bot-anywhere/releases/tag/v0.1.6)，安装步骤见[用户操作文档](https://jcng5q8n0f3z.feishu.cn/wiki/HwHmwM4dcidx8Wko50QcJlgGnyd)。macOS 0.1.5 及更早版本请手动安装一次，之后可从「设置 → 常规」检查更新。性能优化与分享菜单迁移详见[更新说明](docs/updates/0.1.6.md)。
+
+从源码构建可运行以下命令。
 
 ```sh
 npm run package:mac    # arm64 + x64 DMG，签名 + 公证
@@ -118,7 +120,7 @@ macOS 上还可以用设备端中文语音输入；拖入文件时只登记路�
 
 macOS：微信「转发 → 其他应用」里，每个启用的接收 Bot 占一行，显示 Bot 名字和头像，点哪一行就投给哪个 Bot。Windows：只有一个 `Grok Bot` 条目，点开后由应用内的 Bot 选择面板决定目标。
 
-macOS 的分享扩展不能在运行时创建，所以预留 12 个签名槽位：第 1–12 个接收 Bot 进入菜单，第 13 个起仍可用悬浮输入框和拖放。
+macOS 分享菜单最多显示 12 行。只为启用项在应用私有目录生成宿主，超出上限的 Bot 仍可用悬浮输入框和拖放。
 
 ### 📥 收件箱
 
@@ -244,12 +246,12 @@ Windows 分发首选 Microsoft Store：个人开发者账号免费，商店认�
 
 ## 🗺️ 状态与路线图
 
-当前是 `0.1.5`，macOS 主路径可用，已发布签名公证安装包；Windows 部分实机验证。还没完成的部分：
+当前是 `0.1.6`，macOS 主路径可用，已发布签名公证安装包；Windows 部分实机验证。还没完成的部分：
 
 - [ ] Windows 实机验证（剩余）：安装包首次启动、Explorer 右键点击、悬浮输入框焦点、托盘点击。已跑过的项见 [Windows](docs/platforms/windows.md)。
 - [ ] Windows 微信分享入口：MSIX 稀疏包方案仍在验证，未在 Windows 运行。
 - [ ] Linux 桌面支持：先决定系统集成最低集，再补打包目标。
-- [ ] App Intents、自动更新；公开 Release 页已上线。
+- [ ] App Intents；macOS 应用内更新已实现（未做跨版本实机验收），Windows 尚无自动更新；公开 Release 页已上线。
 - [ ] 更多真实微信版本、Touch Bar 硬件和语音权限的回归。
 
 未完成项不会在功能列表里写成「已支持」。状态细节见 [Windows](docs/platforms/windows.md) 与 [Linux](docs/platforms/linux.md)。

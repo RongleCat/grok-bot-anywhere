@@ -8,7 +8,7 @@ import {ShareInbox} from '../src/service/share-inbox.mjs';
 test('a WeChat batch is imported into the account named by its manifest',async t=>{
  const root=await mkdtemp(join(tmpdir(),'gba-share-accounts-'));t.after(()=>rm(root,{recursive:true,force:true}));
  const received=[];
- const session=id=>({account:{id},transition:false,store:{list:()=>[],recipient:()=>({enabled:true,sources:{wechat:true}})},receive:async payload=>{received.push({id,...payload});return {id:'receipt',accountId:id,botId:payload.botId,mode:payload.policy.mode,status:'needs-input'};}});
+ const session=id=>({account:{id},transition:false,store:{hasSource:()=>false,recipient:()=>({enabled:true,sources:{wechat:true}})},receive:async payload=>{received.push({id,...payload});return {id:'receipt',accountId:id,botId:payload.botId,mode:payload.policy.mode,status:'needs-input'};}});
  const inbox=new ShareInbox({root,sessionFor:id=>id==='b'?session('b'):null});await inbox.initialize();
  const directory=join(root,'Ready','batch');await mkdir(directory,{recursive:true});
  await writeFile(join(directory,'x.zip'),'x');

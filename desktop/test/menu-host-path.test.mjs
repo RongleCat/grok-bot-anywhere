@@ -14,3 +14,9 @@ test('share intake launches the real application bundle in both modes',()=>{
   assert.equal(sharingApplicationPath({packaged:false,appPath:'/repo/desktop',execPath:'/repo/desktop/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron'}),'/repo/desktop/node_modules/electron/dist/Electron.app');
   assert.equal(sharingApplicationPath({packaged:true,appPath:'/Applications/Grok Bot Anywhere.app/Contents/Resources/app.asar',execPath:'/unused'}),'/Applications/Grok Bot Anywhere.app');
 });
+
+test('the runtime host is private, outside Applications and the share extension inbox',async()=>{
+  const {ShareMenu}=await import('../src/main/share-menu.mjs');
+  const menu=new ShareMenu({root:join('/data','ShareInbox'),applicationsRoot:'/Applications'});
+  assert.equal(menu.host,join('/data','ShareMenu.noindex'));
+});

@@ -9,11 +9,20 @@ if(loaded){
    if(args[0]==='-m'){probes++;return {stdout:probes===1?'  (no matches)\n':'+    dev.ronglecat.grokbotanywhere.menu.destination01.share(0.2.0)\n'};}
    return {stdout:''};
   };
-  assert.equal(await loaded.registerSlots('/tmp/host',[1],run,async()=>{}),1);assert.ok(readded>12);assert.ok(probes>=2);
+  assert.equal(await loaded.registerSlots('/tmp/host',[1],run,async()=>{}),1);assert.equal(readded,2);assert.ok(probes>=2);
  });
- test('an empty menu elects every existing slot off',async()=>{
+ test('an empty menu performs no registration or elections',async()=>{
   const commands=[];const run=async(file,args)=>{commands.push(args);return {stdout:''};};
   assert.equal(await loaded.registerSlots('/tmp/host',[],run,async()=>{}),0);
-  assert.equal(commands.filter(args=>args[0]==='-e'&&args[1]==='ignore').length,12);
+  assert.deepEqual(commands,[]);
  });
 }
+
+test('registration only visits enabled slots and skips a disabled save destination',async()=>{
+ const calls=[];
+ const run=async(file,args)=>{calls.push(args);return {stdout:'+    dev.ronglecat.grokbotanywhere.menu.destination07.share(0.2.0)\n'};};
+ assert.equal(await loaded.registerSlots('/tmp/host',[7],run,async()=>{}),1);
+ assert.equal(await loaded.registerSave('/tmp/host',false,run,async()=>{}),0);
+ assert.deepEqual(calls.map(args=>args[0]),['-f','-a','-e','-m']);
+ assert.match(calls[0][1],/Destination07.app$/);
+});

@@ -50,7 +50,7 @@ function avatarKey(bot,bots){
 }
 function stickyMenu(desired,previous){
   const used=new Set();
-  let changed=false;
+  let changed=desired.length!==previous.length;
   const assigned=desired.map(entry=>{
     const prior=previous.find(item=>item.accountId===entry.accountId&&item.botId===entry.botId&&item.slot);
     if(!prior){changed=true;return {...entry,slot:0,generation:1};}
@@ -74,9 +74,8 @@ function stickyMenu(desired,previous){
 }
 export function menuPlan(state,installed){
   const desired=menuEntries(state),previous=installed?.entries??[],sticky=stickyMenu(desired,previous);
-  const bySlot=[...sticky.enabled].sort((a,b)=>a.slot-b.slot).map(entry=>entry.botId);
-  const wanted=desired.map(entry=>entry.botId);
-  const ordered=bySlot.length===wanted.length&&bySlot.every((id,index)=>id===wanted[index]);
+  const bySlot=[...sticky.enabled].sort((a,b)=>a.slot-b.slot);
+  const ordered=bySlot.length===desired.length&&bySlot.every((entry,index)=>entry.accountId===desired[index].accountId&&entry.botId===desired[index].botId);
   if(ordered){
     const stable=sticky.stable;
     return {rebuild:!stable,entries:stable?previous:sticky.enabled,enabledSlots:sticky.enabled.map(entry=>entry.slot),saveEnabled:state.saveToLocal===true};

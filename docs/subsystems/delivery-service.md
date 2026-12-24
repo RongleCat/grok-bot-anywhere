@@ -17,13 +17,14 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `service/worker.mjs` | 进程入口、RPC 方法分发、分享 drain 定时器 |
+| `service/worker.mjs` | 进程入口、RPC 方法分发、分享目录监听的启动与关闭 |
 | `service/accounts.mjs` | 多账号管理器：账号注册表、连接/移除/勾选、按 Bot/receipt 路由、合并状态 |
 | `service/session.mjs` | 单个账号会话、登录、名单刷新、watcher、发送队列、状态快照 |
 | `service/store.mjs` | SQLite schema、receipts/recipients/preferences 读写 |
 | `service/delivery.mjs` | 一条 receipt 的完整投递状态机 |
 | `service/upload.mjs` | 文件上传（单 PUT / 分片边界） |
 | `service/share-inbox.mjs` | 扫描 `ShareInbox/Ready`、校验 manifest、导入、移动目录 |
+| `service/inbox-monitor.mjs` | 监听目录变化、合并扫描请求、定时补扫。主进程的保存收件箱也使用该模块 |
 | `main/rpc.mjs` | 主进程侧 RPC 客户端 |
 
 ## RPC 方法
@@ -51,6 +52,7 @@
 
 - `accounts[]`：每个已添加账号的 `account`、`checked`、`connected`、`busy`、`runtime`、`botCount`；未勾选账号也在这里，便于设置页切换。
 - `bots/recipients/inbox`：只合并**勾选**账号，每项带 `accountId`（Bot 还带 `accountName`）。切账号只影响可见集合，不改变已冻结的 receipt 目标。
+- 账号会话只通知管理器状态变化。管理器合并同一轮通知，生成一次完整快照。未勾选账号只取摘要，跳过收件历史和接收设置查询。
 - `account` / `connected` / `accountBusy`：兼容别名；`account` 是第一个勾选账号，`connected` 是任一勾选账号在线，`accountBusy` 是任一勾选账号过渡或正在添加账号。
 - 每个账号有自己的 `AccountSession`、`client`、`Delivery`、watcher 和发送队列；新增/移除一个账号不会阻塞其他账号的发送。移除账号只要求该账号自己 idle。
 
@@ -66,6 +68,7 @@ preferences(key, value JSON, PRIMARY KEY(key))
 
 - 文件权限 `0600`，目录 `0700`；WAL + `synchronous=FULL`。
 - 启动时修复中断状态：`phase=sending` → `unconfirmed/held`；`phase=uploading` → `failed/ready`。
+- 首次打开旧库时自动为分享来源、Bot 会话、未确认持锁记录建立索引。分享去重、发送前持锁检查和回复挂载按账号查找，删除回复只改含该回复的记录。启动恢复仅将中断项和待处理的 direct ID 读入 JS。
 - receipt 里的附件复制到 `inbox/files/<receiptId>/`，数据库只存路径/名称/字节数。
 
 ## 投递状态机
@@ -95,14 +98,16 @@ receive
 
 ## 回复挂载
 
-- `watch(botId, sessionId)` 建立 SDK 订阅；断开/切换会取消。
+- `watch(botId, sessionId)` 建立 SDK 订阅。断开或切换账号会取消订阅。完整刷新名单时清理已移除 Bot 的订阅和错误记录，名单截断或该 Bot 仍有发送任务时保留到下次完整刷新。
 - 新事件挂到该 session 最近一条 `sending`/`sent` receipt；按事件 id 去重并过滤 replay。
 - 不承诺“这条回复属于哪一次请求”；这是 SDK 的能力边界，不是 bug。
 - `watchErrors` 保留每个 Bot 的订阅错误，UI 显示但不自动重连风暴。
 
 ## 分享收件箱
 
-`share-inbox.mjs` 每 0.25 秒扫描 `ShareInbox/Preparing` 和 `ShareInbox/Ready`：
+主窗口与 IPC 就绪后，首次 `resume` 启动 `ShareInbox/Preparing` 和 `ShareInbox/Ready` 的目录监听并立即扫描。文件变更或账号、接收配置更新会触发扫描。扫描期间的新请求合并为一次补扫，每 15 秒再补扫一次，防止漏掉文件事件。准备标记消失后，下一次扫描会释放相应的内存记录。
+
+导入流程如下。
 
 1. 目录名只允许 `[A-Za-z0-9_-]{1,100}`，拒绝符号链接。
 2. `manifest.json` 必须版本 1、`source=wechat`、账号/投递模式/文件列表合法，大小 ≤8MB。
@@ -114,6 +119,8 @@ receive
 ## 上传
 
 - 单 PUT 从磁盘流式上传；分片模式未实现，遇到会失败且不丢文件。流式上传按字节回报进度，`Delivery` 节流写入 receipt 的 `progress`，输入框收起后的小条据此显示百分比。
+- 上传字节变化以 `upload.progress` 发送账号、收件 ID 和进度，主进程仅刷新对应的进度条。上传开始、发送、完成或失败仍推完整状态。
+- PUT 提前失败或中断时关闭文件流。HTTP 错误会取消未消费的响应体，保留原始状态码供服务层处理。
 - base64 gateway 传输有 64MiB 内存守卫；单请求超时 30 分钟，整条 receipt 的传输预算也是 30 分钟。
 - 上传引用只在发送成功后才有意义；失败保留本地文件供 retry。
 

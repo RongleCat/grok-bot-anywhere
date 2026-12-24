@@ -1,6 +1,6 @@
 # 发布
 
-状态：Current。macOS DMG 已能签名+公证；Windows 只有未签名 zip。
+状态：Current。macOS DMG 已能签名+公证，并同时产出应用内更新用的 zip 与 `latest-mac.yml`；Windows 只有未签名 zip。
 
 ## 发布前检查单
 
@@ -8,15 +8,16 @@
 - [ ] `npm run test:all` 通过（记录数字）。
 - [ ] `cd native/macos && swift build` 通过。
 - [ ] `npm run build` 成功；`out/` 与源码一致。
-- [ ] 版本号在 `desktop/package.json` 里已更新（当前 0.1.5）。
-- [ ] 0.1.5 的修复清单见 [更新说明](../updates/0.1.5.md)。
+- [ ] 版本号在 `desktop/package.json` 里已更新（当前 0.1.6）。
+- [ ] 0.1.6 的修复清单见 [更新说明](../updates/0.1.6.md)。
 - [ ] 签名环境 `~/.gba-signing/env` 存在且未过期。
 - [ ] 产物时间晚于最后一次源码/配置修改；否则重打。
 - [ ] 在干净用户目录安装并启动一次（至少 macOS）。
+- [ ] 发布后检查 `latest-mac.yml` 同时列出 arm64 与 x64 zip，且 `releases/latest/download/latest-mac.yml` 可访问。
 
 ## GitHub Actions（macOS）
 
-`.github/workflows/macos-release.yml` 支持手动触发和 `v*` tag。两个架构都在 `macos-15` 上运行，先选 Xcode 16，再构建 Swift companion / 12 个 share appex，最后签名、公证和 staple：
+`.github/workflows/macos-release.yml` 支持手动触发和 `v*` tag。两个架构都在 `macos-15` 上运行，先选 Xcode 16，再构建 Swift companion 和两个分享扩展模板，最后签名、公证和 staple：
 
 - arm64：原生构建
 - x64：同一 runner 上以 `GBA_TARGET_ARCH=x86_64` 交叉构建 native helper
@@ -36,12 +37,16 @@
 手动运行：
 
 ```sh
-gh workflow run macos-release.yml -f version=0.1.5
+gh workflow run macos-release.yml -f version=0.1.6
 ```
 
-CI 会验证 App 的签名、架构、App ticket 和 DMG ticket，并上传 `macos-arm64` / `macos-x64` artifact。
+CI 会验证 App 的签名、架构、App ticket、DMG ticket、zip 完整性和 `app-update.yml`，并上传 `macos-arm64` / `macos-x64` artifact（DMG、更新 zip、单架构 `latest-mac.yml`）。
+
+Tag 构建在矩阵完成后运行 `publish` job：下载两个 artifact，用 `desktop/scripts/generate-mac-update-info.mjs --require-both` 合并出同时包含 arm64/x64 的 `latest-mac.yml`，再把 DMG、zip、feed 一起挂到 Release。
 
 **Tag 构建会自动发布 Release**：push `v*` tag 时，macOS 与 Windows workflow 都会用 `gh release create/upload` 把资产挂到同名 Release；手动 `workflow_dispatch` 只上传 Actions artifact，不创建 Release。Release notes 来自 `docs/updates/<tag去掉v>.md`，缺失会直接失败。
+
+手动 dispatch 的 artifact 里每个架构各有一份单架构 `latest-mac.yml`。如果要从手动构建发布，先下载 `macos-arm64` 与 `macos-x64`，把文件放进同一个目录，再运行 `node desktop/scripts/generate-mac-update-info.mjs --dir <目录> --version <版本> --require-both`。
 
 ## macOS
 
@@ -60,8 +65,11 @@ npm run package:mac-intel
 产物：
 
 ```text
-release/Grok Bot Anywhere-0.1.5-arm64.dmg
-release/Grok Bot Anywhere-0.1.5.dmg        # x64
+release/Grok Bot Anywhere-0.1.6-arm64.dmg
+release/Grok Bot Anywhere-0.1.6.dmg            # x64
+release/Grok Bot Anywhere-0.1.6-arm64-mac.zip  # arm64 应用内更新
+release/Grok Bot Anywhere-0.1.6-mac.zip        # x64 应用内更新
+release/latest-mac.yml                          # 单架构本地产物；CI 发布前合并
 ```
 
 校验：
@@ -70,7 +78,9 @@ release/Grok Bot Anywhere-0.1.5.dmg        # x64
 codesign --verify --deep --strict "release/mac-arm64/Grok Bot Anywhere.app"
 codesign -dv --verbose=2 "release/mac-arm64/Grok Bot Anywhere.app"
 spctl -a -vvv -t install "release/mac-arm64/Grok Bot Anywhere.app"
-xcrun stapler validate "release/Grok Bot Anywhere-0.1.5-arm64.dmg"
+xcrun stapler validate "release/Grok Bot Anywhere-0.1.6-arm64.dmg"
+unzip -t "release/Grok Bot Anywhere-0.1.6-arm64-mac.zip"
+cat release/latest-mac.yml
 ```
 
 `codesign -dv` 应显示 Developer ID、`flags=0x10000(runtime)`、`Notarization Ticket=stapled`。
@@ -96,7 +106,7 @@ cd desktop
 npm run package:win
 ```
 
-产物 `release/Grok Bot Anywhere-0.1.5-win.zip`，未签名；由用户拉取后自行签名或放行。自签只影响本机信任，公共分发仍会被 SmartScreen/SAC 拦。**发布前必须在 Windows 机器上解压启动一次**；当前没有这条证据。
+Windows 构建会在 GitHub 托管的 Windows runner 中解压 `release/Grok Bot Anywhere-0.1.6-win.zip`，以 `--smoke-test` 启动可执行文件并检查退出码。这一步不覆盖 Windows 真机安装与系统集成。便携版未签名，SmartScreen/SAC 可能拦截。
 
 ## 0.1.5 发布记录
 
@@ -166,7 +176,7 @@ Not run: Windows real-device install, Touch Bar hardware, live WeChat send on th
 
 ```text
 Commit: <sha>
-macOS: arm64 DMG <size>, x64 DMG <size>; codesign + notarized + stapled
+macOS: arm64 DMG <size>, x64 DMG <size>; arm64/x64 update zip <size>; codesign + notarized + stapled
 Windows: zip <size>; unsigned; smoke not run
 Tests: desktop 129 passed; swift build ok
 Not run: Windows install, Touch Bar hardware, real WeChat forward on this build
@@ -178,6 +188,8 @@ Not run: Windows install, Touch Bar hardware, real WeChat forward on this build
 - 不要把 `~/.gba-signing/env`、API key、证书密码写进仓库或聊天。
 - 不要在产物早于源码时对外发布；先重打。
 - 不要把“未签名 zip”描述成可分发安装包。
+- 不要只上传一个架构的 `latest-mac.yml`；发布前必须用合并脚本生成双架构 feed。
+- 0.1.5 及更早版本没有应用内更新代码；第一个带更新能力的版本仍需用户手动安装。
 
 ## 相关
 

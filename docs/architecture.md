@@ -17,7 +17,7 @@ Electron main (desktop/src/main/main.mjs)
 ├─ utilityProcess 服务            src/service/worker.mjs
 │   └─ 多账号 AccountManager + SQLite inbox.sqlite + 上传 + 发送队列 + 分享收件箱 drain
 ├─ Native companion (macOS)       native/macos → desktop/native/GrokBotCompanion.app
-└─ Share extensions (macOS)       desktop/native/GrokBotMenuHost.app + 12 appex
+└─ Share extensions (macOS)       Bot / 保存两份模板，按已启用项生成宿主
 ```
 
 - **主进程**只做窗口、系统集成、IPC 白名单和编排；不直接持有 Bot 凭据以外的业务状态。
@@ -31,7 +31,7 @@ Electron main (desktop/src/main/main.mjs)
 
 | 入口 | 路径 | 第一落点 |
 | --- | --- | --- |
-| 微信转发（macOS） | 分享扩展复制 ZIP/文本/媒体到 `ShareInbox/Ready/<id>/` | 服务进程 `ShareInbox.drain()`，250ms 轮询 |
+| 微信转发（macOS） | 分享扩展复制 ZIP/文本/媒体到 `ShareInbox/Ready/<id>/` | 服务进程监听目录并调用 `ShareInbox.drain()`，保留定时补扫 |
 | 微信分享保存（macOS） | 保存扩展复制文件到 `ShareInbox/Save/Ready/<id>/` | 主进程 `SaveInbox`，不创建 receipt |
 | 快捷指令 / URL | `grokbotanywhere://compose|send` | 主进程深链解析 → 服务 `receive` |
 | Explorer 右键（Windows） | `--explorer-forward --bot=<id> -- <file>` | 主进程 `parseExplorerForward` → 服务 `receive` |

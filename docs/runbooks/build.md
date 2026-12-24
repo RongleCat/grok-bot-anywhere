@@ -47,13 +47,13 @@ npm run build:native
 
 它会在 `native/macos/` 执行 `swift build`，把 `TouchBarBot` 与资源复制到 `desktop/native/GrokBotCompanion.app`，ad-hoc 签名。
 
-### 3. 分享宿主与 12 个扩展（macOS）
+### 3. 分享宿主与两个扩展模板（macOS）
 
 ```sh
 npm run build:share
 ```
 
-产物：`desktop/native/GrokBotMenuHost.app`，含 `PlugIns/GrokBotShare1..12.appex`。不会注册到系统；注册由应用运行时做。
+产物：`desktop/native/GrokBotMenuHost.app`，含 `Contents/PlugIns/` 下的 `GrokBotShare1.appex` 与 `GrokBotSave.appex`。不会注册到系统；注册由应用运行时做。
 
 ### 4. 头像资源
 

@@ -13,11 +13,17 @@ export class InboxStore {
       CREATE TABLE IF NOT EXISTS recipients (account TEXT, bot TEXT, value TEXT NOT NULL, PRIMARY KEY(account,bot));
       CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, account TEXT NOT NULL, value TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS receipt_account ON receipts(account);
+      CREATE INDEX IF NOT EXISTS receipt_source ON receipts(account,json_extract(value,'$.sourceId'))
+        WHERE json_extract(value,'$.sourceId') IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS receipt_session ON receipts(account,json_extract(value,'$.botId'),json_extract(value,'$.sessionId'));
+      CREATE INDEX IF NOT EXISTS receipt_hold ON receipts(account,json_extract(value,'$.botId'))
+        WHERE json_extract(value,'$.status')='unconfirmed' AND NOT coalesce(json_extract(value,'$.holdResolved'),0);
       CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL);`);
-    for (const row of this.db.prepare('SELECT id,account,value FROM receipts').all()) {
-      const item=JSON.parse(row.value);
-      if(item.phase==='sending') this.update(row.id,row.account,{status:'unconfirmed',phase:'held',error:'SEND_UNCONFIRMED'});
-      if(item.phase==='uploading') this.update(row.id,row.account,{status:'failed',phase:'ready',error:'UPLOAD_INTERRUPTED'});
+    const interrupted=this.db.prepare(`SELECT id,account,json_extract(value,'$.phase') AS phase
+      FROM receipts WHERE json_extract(value,'$.phase') IN ('sending','uploading')`).all();
+    for (const row of interrupted) {
+      if(row.phase==='sending') this.update(row.id,row.account,{status:'unconfirmed',phase:'held',error:'SEND_UNCONFIRMED'});
+      if(row.phase==='uploading') this.update(row.id,row.account,{status:'failed',phase:'ready',error:'UPLOAD_INTERRUPTED'});
     }
   }
   recipient(accountId,botId) {
@@ -62,7 +68,39 @@ export class InboxStore {
   }
   add(item) {this.db.prepare('INSERT INTO receipts VALUES (?,?,?)').run(item.id,item.accountId,JSON.stringify(item)); return item;}
   get(id,accountId) {const row=this.db.prepare('SELECT value FROM receipts WHERE id=? AND account=?').get(id,accountId);return row?JSON.parse(row.value):null;}
-  list(accountId) {return this.db.prepare('SELECT value FROM receipts WHERE account=? ORDER BY rowid DESC').all(accountId).map(row=>JSON.parse(row.value));}
+  list(accountId) {
+    const rows=this.db.prepare('SELECT value FROM receipts WHERE account=? ORDER BY rowid DESC').iterate(accountId);
+    return Array.from(rows,row=>JSON.parse(row.value));
+  }
+  hasSource(accountId,sourceId){
+    return !!this.db.prepare(`SELECT 1 FROM receipts WHERE account=? AND json_extract(value,'$.sourceId')=? LIMIT 1`).get(accountId,sourceId);
+  }
+  isHeld(accountId,botId){
+    return !!this.db.prepare(`SELECT 1 FROM receipts WHERE account=? AND json_extract(value,'$.botId')=?
+      AND json_extract(value,'$.status')='unconfirmed' AND NOT coalesce(json_extract(value,'$.holdResolved'),0) LIMIT 1`).get(accountId,botId);
+  }
+  pendingDirectIds(accountId){
+    return this.db.prepare(`SELECT id FROM receipts WHERE account=? AND json_extract(value,'$.mode')='direct'
+      AND json_extract(value,'$.status')='needs-input' AND json_extract(value,'$.phase')='ready' ORDER BY rowid`).all(accountId).map(row=>row.id);
+  }
+  latestAttempt(accountId,botId,sessionId){
+    const row=this.db.prepare(`SELECT value FROM receipts WHERE account=?
+      AND json_extract(value,'$.botId')=? AND json_extract(value,'$.sessionId')=?
+      AND (json_extract(value,'$.phase')='sending' OR json_extract(value,'$.status') IN ('sent','unconfirmed'))
+      ORDER BY rowid DESC LIMIT 1`).get(accountId,botId,sessionId);
+    return row?JSON.parse(row.value):null;
+  }
+  removeReply(accountId,botId,sessionId,entryId){
+    const matches=this.db.prepare(`SELECT value FROM receipts WHERE account=?
+      AND json_extract(value,'$.botId')=? AND json_extract(value,'$.sessionId')=?
+      AND EXISTS(SELECT 1 FROM json_each(receipts.value,'$.replies') reply WHERE json_extract(reply.value,'$.id') IS ?)`)
+      .all(accountId,botId,sessionId,entryId);
+    for(const row of matches){
+      const item=JSON.parse(row.value);
+      this.update(item.id,accountId,{replies:item.replies.filter(reply=>reply.id!==entryId)});
+    }
+    return matches.length;
+  }
   update(id,accountId,patch) {
     const item=this.get(id,accountId);if(!item)throw new Error('RECEIPT_NOT_FOUND');
     const value={...item,...patch,id,accountId};

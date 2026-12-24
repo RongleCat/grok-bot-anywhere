@@ -61,14 +61,23 @@ export class AccountManager {
     if(this.closed||this.emitQueued)return;
     this.emitQueued=true;
     queueMicrotask(()=>{
+      if(!this.emitQueued)return;
       this.emitQueued=false;
       if(!this.closed)this.emitState();
     });
   }
-  emitState(){this.onEvent({event:'state',data:this.snapshot()});}
+  emitState(){
+    this.emitQueued=false;
+    const data=this.snapshot();
+    this.onEvent({event:'state',data});
+    return data;
+  }
   handleEvent(session,event){
     const id=session.account?.id??null;
-    if(event.event==='state'){this.queueState();return;}
+    if(event.event==='upload.progress'){
+      if(id&&this.sessions.get(id)===session&&this.isChecked(id))this.onEvent(event);
+      return;
+    }
     if(event.event==='auth.expired'){
       this.onEvent({event:'auth.expired',data:{...event.data,accountId:event.data?.accountId||id}});
       this.queueState();
@@ -81,7 +90,8 @@ export class AccountManager {
   makeSession(account,bots=[]){
     const session=new AccountSession({
       store:this.store,sdk:this.sdk,upload:this.upload,now:this.now,persistLastAccount:false,
-      initialAccount:account,initialBots:bots,onEvent:event=>this.handleEvent(session,event)
+      initialAccount:account,initialBots:bots,onEvent:event=>this.handleEvent(session,event),
+      onStateChange:()=>{if(this.sessions.get(session.account?.id)===session)this.queueState();}
     });
     return session;
   }
@@ -124,8 +134,7 @@ export class AccountManager {
     }
     for(const entry of this.registry)this.ensureOffline(entry.id);
     this.saveRegistry();
-    this.emitState();
-    return {state:this.snapshot(),results};
+    return {state:this.emitState(),results};
   }
   async connectAccount(credentials){
     if(!credentials||typeof credentials.accessToken!=='string'||!credentials.accessToken)throw new Error('CREDENTIAL_INVALID');
@@ -142,8 +151,7 @@ export class AccountManager {
       this.sessions.set(id,session);
       this.upsertAccount(session.account,{checked:this.entry(id)?.checked??true});
       this.saveRegistry();
-      this.emitState();
-      return {accountId:id,credentials,state:this.snapshot()};
+      return {accountId:id,credentials,state:this.emitState()};
     }catch(error){
       session.close();
       throw error;
@@ -180,8 +188,7 @@ export class AccountManager {
     this.sessions.delete(accountId);
     this.registry=this.registry.filter(entry=>entry.id!==accountId);
     this.saveRegistry();
-    this.emitState();
-    return this.snapshot();
+    return this.emitState();
   }
   async logout(){
     if([...this.sessions.values()].some(session=>!session.isIdle()))throw new Error('DELIVERY_IN_PROGRESS');
@@ -189,22 +196,21 @@ export class AccountManager {
     this.sessions.clear();
     this.registry=[];
     this.saveRegistry();
-    this.emitState();
-    return this.snapshot();
+    return this.emitState();
   }
   setAccountChecked(accountId,checked){
     const entry=this.entry(accountId);
     if(!entry)throw new Error('ACCOUNT_NOT_FOUND');
     entry.checked=!!checked;
     this.saveRegistry();
-    this.emitState();
-    return this.snapshot();
+    return this.emitState();
   }
   snapshot(){
     const rows=[...this.sessions.entries()].filter(([,session])=>!session.closed).map(([id,session])=>{
       const entry=this.entry(id)??{id,name:id,email:'',order:0,checked:true};
-      const snap=session.snapshot();
-      return {id,entry,snap,checked:checkedDefault(entry.checked)};
+      const checked=checkedDefault(entry.checked);
+      const snap=checked?session.snapshot():session.summary();
+      return {id,entry,snap,checked};
     }).sort((a,b)=>a.entry.order-b.entry.order||a.id.localeCompare(b.id));
     const checked=rows.filter(row=>row.checked);
     const accounts=rows.map(({id,entry,snap,checked:on})=>{
@@ -296,8 +302,7 @@ export class AccountManager {
   async refresh({accountId}={}){
     const sessions=accountId?[this.sessions.get(accountId)].filter(Boolean):this.checkedSessions();
     await Promise.allSettled(sessions.map(session=>session.refresh()));
-    this.emitState();
-    return this.snapshot();
+    return this.emitState();
   }
   async submit(id,text,files){const {session}=this.sessionForReceipt(id);const result=await session.submit(id,text,files);this.queueState();return result;}
   submitAsync(id,text,files){const {session}=this.sessionForReceipt(id);const result=session.submitAsync(id,text,files);this.queueState();return result;}
@@ -306,7 +311,7 @@ export class AccountManager {
   composer(id){const {session}=this.sessionForReceipt(id);return session.composer(id);}
   async dismissComposer(id){const {session}=this.sessionForReceipt(id);const result=await session.dismissComposer(id);this.queueState();return result;}
   watch({accountId,botId,sessionId=''}){const {session}=this.resolveBot({accountId,botId});return session.watch(botId,sessionId);}
-  setTheme(theme){if(!['system','light','dark'].includes(theme))throw new Error('THEME_INVALID');this.store.preference('theme',theme);this.emitState();return this.snapshot();}
+  setTheme(theme){if(!['system','light','dark'].includes(theme))throw new Error('THEME_INVALID');this.store.preference('theme',theme);return this.emitState();}
   setShortcut(slot,accelerator){
     let session=this.checkedSessions()[0]??this.allSessions()[0];
     if(!session)throw new Error('LOGIN_REQUIRED');

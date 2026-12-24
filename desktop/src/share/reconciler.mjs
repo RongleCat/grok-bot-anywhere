@@ -2,12 +2,16 @@ import {shareConfiguration} from './model.mjs';
 export class MenuReconciler {
  constructor({sync,publish,needsUpdate,update,onError=()=>{},delay=300}){Object.assign(this,{sync,publish,needsUpdate,update,onError,delay});this.revision=0;this.applied=0;this.closed=false;}
  request(state){
-  this.latest=state;const key=JSON.stringify(shareConfiguration(state));if(key===this.key)return;
+  this.latest=state;const key=state.accountBusy?'busy':JSON.stringify(shareConfiguration(state));if(key===this.key)return;
   this.key=key;this.revision++;clearTimeout(this.timer);this.timer=setTimeout(()=>void this.flush().catch(this.onError),this.delay);
-  if(this.publish){this.published=Promise.resolve().then(()=>this.publish(state));this.published.catch(this.onError);}
+  if(this.publish)this.publishState(state);
+ }
+ publishState(state){
+  this.published=Promise.resolve().then(()=>this.publish(state));
+  this.published.catch(this.onError);
  }
  async flush({force=false}={}){
-  clearTimeout(this.timer);if(force&&this.latest){this.revision++;this.force=true;}
+  clearTimeout(this.timer);if(force&&this.latest){this.revision++;this.force=true;if(this.publish)this.publishState(this.latest);}
   if(this.running)return this.running;if(!this.latest||this.closed)return this.result;
   this.running=(async()=>{
    let retries=0;

@@ -17,8 +17,8 @@
 | **failed** | 上传或发送明确失败，可重试；文件保留。 | `receipt.status` |
 | **expired** | direct receipt 创建后超过 90 秒仍未开始处理，不再自动发；已开始上传的不按此时间中断。 | `delivery.mjs` |
 | **resolve / 已核对** | 用户到官方客户端确认后解除 `unconfirmed` 锁定；原 receipt 不会重发。 | `session.resolve` |
-| **share slot** | macOS 上 12 个预建的分享扩展槽之一，一个槽对应一个接收 Bot。 | `src/share/model.mjs` |
-| **share host** | `~/Applications/Grok Bot Anywhere Menu` 下的宿主 App，承载 12 个 appex。 | `src/share/host-path.mjs` |
+| **share slot** | macOS 上 12 个逻辑槽位之一，仅已启用项有独立宿主。 | `src/share/model.mjs` |
+| **share host** | 私有目录中的辅助 App，每个承载一个已启用的分享扩展。 | `src/main/share-menu.mjs` |
 | **ShareInbox** | 分享扩展写入的本地目录：`Ready → Staging → Imported/Rejected`。扩展无网络权限。 | `src/service/share-inbox.mjs` |
 | **native companion** | macOS 的 Swift 伴侣进程，负责 Touch Bar、原生输入框、语音、Finder 选区。 | `native/macos/` |
 | **app bridge** | Swift 独立模式通过 NDJSON 调用的 Node 协议桥；Electron 模式下不用。 | `packages/client-protocol/app-bridge.mjs` |

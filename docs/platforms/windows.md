@@ -28,8 +28,10 @@
 | --- | --- |
 | 稀疏 MSIX | `uap10:AllowExternalContent`，exe 在包外；声明 `windows.shareTarget` 与 `common:runFullTrust` |
 | 分享 helper | `native/windows/share-target`，C++/WinRT，读 `StorageItems`/`Text`/`WebLink`，落盘 `%APPDATA%\Grok Bot Anywhere\share-pending\<batch>` 后唤起 `grokbotanywhere://share?batch=` |
-| 选择面板 | 无标题栏窗口，宫格 + 动画头像；Enter 发送、双击直发、Esc 关闭并删除批次 |
+| 选择面板 | 无标题栏窗口，宫格 + 动画头像。Enter 或双击确认，Esc、失焦或取消键关闭面板 |
 | 投递 | 按 Bot 的投递模式分流：`compose` 交给悬浮输入框，`direct` 才直接发送 |
+
+选择面板只清理已核对批次 ID、清单及附件路径的 `share-pending\<batch>` 临时目录。确认前取消会异步清理该批次。确认后即使面板失焦，仍要等服务返回 receipt ID 才能删除临时副本。后续投递和重试使用收件库中的副本。接收请求异常或超时会保留原批次。这个清理流程已在临时目录通过单测，Windows 实机未运行。
 
 清单必须写成腾讯自家分享包那种宽声明（`SupportsAnyFileType` + `StorageItems`/`Text`/`URI`/`Bitmap`），窄声明会被微信宿主在枚举阶段过滤；改完必须杀掉 `Weixin`/`WeChatAppEx` 进程，菜单结果由 `WeChatAppEx` 缓存。
 

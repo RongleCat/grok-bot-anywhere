@@ -1,4 +1,5 @@
 import {createAvatar} from './avatar-adapter.mjs';
+import {avatarHost,dropTree,watchAvatarHosts} from './avatar-view.mjs';
 
 const api=window.anywhere;
 const list=document.getElementById('list');
@@ -6,7 +7,6 @@ const empty=document.getElementById('empty');
 const hint=document.getElementById('hint');
 const send=document.getElementById('send');
 const cancel=document.getElementById('cancel');
-const avatars=[];
 
 let bots=[];
 let index=0;
@@ -20,9 +20,7 @@ function row(bot,position){
   element.setAttribute('aria-selected',String(position===index));
   element.dataset.index=String(position);
 
-  const avatar=document.createElement('div');
-  avatar.className='avatar';
-  element.append(avatar);
+  element.append(avatarHost(36,()=>paintAvatar(bot)));
 
   const name=document.createElement('span');
   name.className='name';
@@ -37,7 +35,7 @@ function row(bot,position){
 
   element.addEventListener('click',()=>select(position));
   element.addEventListener('dblclick',()=>confirm(bot.botId));
-  return {element,avatar};
+  return element;
 }
 
 function pictureUrl(value){
@@ -47,7 +45,7 @@ function pictureUrl(value){
 function paintEngine(bot,avatar){
   avatar.classList.remove('picture');
   try{
-    avatars.push(createAvatar(avatar,{
+    avatar.__avatar=createAvatar(avatar,{
       agentId:bot.botId,
       shape:bot.avatarShape,
       color:bot.avatarColor,
@@ -55,8 +53,9 @@ function paintEngine(bot,avatar){
       main:false,
       state:bot.running?'working':'idle',
       theme:'auto',
-      reducedMotion:reduced
-    }));
+      reducedMotion:reduced,
+      maxFrameRate:30
+    });
   }catch{
     // The engine can refuse a Bot whose avatar data is incomplete; a plain
     // disc keeps the row recognisable instead of leaving a hole.
@@ -66,31 +65,32 @@ function paintEngine(bot,avatar){
     avatar.append(fallback);
   }
 }
-function paint(){
-  list.replaceChildren();
-  for(const handle of avatars.splice(0))handle?.dispose?.();
-  bots.forEach((bot,position)=>{
-    const {element,avatar}=row(bot,position);
-    list.append(element);
-    requestAnimationFrame(()=>{
-      if(!avatar.isConnected || !bot.botId)return;
-      const picture=pictureUrl(bot.avatarPicture);
-      if(picture){
-        const image=document.createElement('img');
-        image.alt='';image.decoding='async';
-        image.addEventListener('error',()=>{if(!avatar.isConnected)return;image.remove();paintEngine(bot,avatar);},{once:true});
-        avatar.classList.add('picture');image.src=picture;avatar.append(image);return;
-      }
-      paintEngine(bot,avatar);
-    });
+function paintAvatar(bot){
+  const avatar=document.createElement('div');
+  avatar.className='avatar';
+  avatar.__frame=requestAnimationFrame(()=>{
+    avatar.__frame=null;
+    if(!avatar.isConnected||!bot.botId)return;
+    const picture=pictureUrl(bot.avatarPicture);
+    if(picture){
+      const image=document.createElement('img');
+      image.alt='';image.decoding='async';
+      image.addEventListener('error',()=>{if(!avatar.isConnected)return;image.remove();paintEngine(bot,avatar);},{once:true});
+      avatar.classList.add('picture');image.src=picture;avatar.append(image);return;
+    }
+    paintEngine(bot,avatar);
   });
+  return avatar;
+}
+function paint(){
+  dropTree(list);
+  list.replaceChildren();
+  bots.forEach((bot,position)=>list.append(row(bot,position)));
+  watchAvatarHosts(list,32);
   empty.hidden=bots.length>0;
   send.disabled=!bots.length||busy;
   if(bots.length){
-    const bot=bots[index];
     hint.textContent=reduced?'':'↑↓ 选择 · Enter 发送 · Esc 取消';
-    for(const element of list.children)element.setAttribute('aria-selected',String(Number(element.dataset.index)===index));
-    bot && void bot;
   }else{
     hint.textContent='Esc 关闭';
   }

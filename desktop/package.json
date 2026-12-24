@@ -1,6 +1,6 @@
 {
   "name": "grok-bot-anywhere",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "private": true,
   "description": "Grok Bot context delivery for desktop",
   "author": "RongleCat",
@@ -29,17 +29,20 @@
     "package:all": "npm run package:mac-all && npm run package:win"
   },
   "dependencies": {
+    "electron-updater": "6.8.11",
     "grok-bot-avatar-engine": "file:vendor/grok-bot-avatar-engine-0.1.0.tgz",
     "grok-bot-sdk": "github:RongleCat/grok-bot-sdk"
   },
   "devDependencies": {
     "electron": "45.1.0",
     "electron-builder": "26.18.0",
-    "esbuild": "0.25.12"
+    "esbuild": "0.25.12",
+    "js-yaml": "4.3.2"
   },
   "build": {
     "appId": "dev.ronglecat.grokbotanywhere",
     "productName": "Grok Bot Anywhere",
+    "afterPack": "./scripts/mac-helper-icons.mjs",
     "protocols": [
       {
         "name": "Grok Bot Anywhere",
@@ -77,6 +80,12 @@
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.plist",
       "notarize": true,
+      "publish": [
+        {
+          "provider": "generic",
+          "url": "https://github.com/RongleCat/grok-bot-anywhere/releases/latest/download"
+        }
+      ],
       "extendInfo": {
         "NSAppleEventsUsageDescription": "把你在 Finder 选中的文件加入输入框。"
       },

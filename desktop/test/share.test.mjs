@@ -64,10 +64,10 @@ if(model&&ShareInbox){
   const slots=model.menuEntries(input);assert.equal(slots.length,12);assert.equal(slots[0].botId,'bot-2');
   assert.equal(model.menuEntries({...input,accountBusy:true}).length,0);
  });
- test('disabling a row reuses existing bindings without resigning names or avatars',()=>{
+ test('disabling a row removes the unused host and preserves the remaining slot',()=>{
   const entries=model.menuEntries(state).slice(0,2);const installed={entries:entries.map((e,index)=>({...e,slot:index+1}))};
   const input=structuredClone(state);input.recipients.forEach((r,i)=>r.enabled=i===1);
-  const plan=model.menuPlan(input,installed);assert.equal(plan.rebuild,false);assert.deepEqual(plan.enabledSlots,[2]);
+  const plan=model.menuPlan(input,installed);assert.equal(plan.rebuild,true);assert.deepEqual(plan.enabledSlots,[2]);assert.deepEqual(plan.entries.map(e=>e.slot),[2]);
  });
  test('Bot rename changes signed metadata and requires a rebuild',()=>{
   const entries=model.menuEntries(state);const renamed=structuredClone(state);renamed.bots[0].name='New name';
@@ -108,7 +108,7 @@ if(model&&ShareInbox){
  });
  async function setup(t){
   const root=await mkdtemp(join(tmpdir(),'gba-share-'));t.after(()=>rm(root,{recursive:true,force:true}));
-  const received=[],seen=new Map();const session={account:{id:'a'},transition:false,bots:state.bots,store:{list:()=>[...seen.values()]},receive:async p=>{received.push(p);const row={id:'receipt',accountId:'a',botId:p.botId,mode:p.policy.mode,status:'needs-input',sourceId:p.sourceId};seen.set(p.sourceId,row);return row;}};
+  const received=[],seen=new Map();const session={account:{id:'a'},transition:false,bots:state.bots,store:{hasSource:(_accountId,id)=>seen.has(id)},receive:async p=>{received.push(p);const row={id:'receipt',accountId:'a',botId:p.botId,mode:p.policy.mode,status:'needs-input',sourceId:p.sourceId};seen.set(p.sourceId,row);return row;}};
   const preparing=[];const inbox=new ShareInbox({root,session,onPreparing:data=>preparing.push(data)});await inbox.initialize();return {root,inbox,received,preparing,session};
  }
  async function batch(root,id='batch-one',patch={}){

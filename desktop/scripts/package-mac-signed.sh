@@ -40,10 +40,11 @@ cd "$ROOT"
 "$NODE" scripts/build.mjs
 unset CSC_IDENTITY_AUTO_DISCOVERY || true
 export CSC_IDENTITY_AUTO_DISCOVERY=true
-# Let electron-builder finish signing only. Its built-in staple step is a
-# single CloudKit request and flakes on CI networks; notarize and staple the
-# app here with retries before building the DMG.
-"$NODE" node_modules/electron-builder/cli.js --mac dir --"$ARCH" --config.mac.notarize=false
+# Build a zip target first so electron-builder writes app-update.yml before
+# signing. The temporary zip is replaced after notarization/stapling below.
+# Its built-in staple step is a single CloudKit request and flakes on CI
+# networks; notarize and staple the app here with retries before the DMG.
+"$NODE" node_modules/electron-builder/cli.js --mac zip --"$ARCH" --config.mac.notarize=false --publish never
 
 VERSION="$("$NODE" -p "require('./package.json').version")"
 if [[ "$ARCH" == "arm64" ]]; then
@@ -54,6 +55,7 @@ else
   DMG="$ROOT/release/Grok Bot Anywhere-$VERSION.dmg"
 fi
 [[ -d "$APP" ]] || { echo "missing $APP" >&2; exit 1; }
+[[ -f "$APP/Contents/Resources/app-update.yml" ]] || { echo "missing app-update.yml in $APP" >&2; exit 1; }
 APP_ZIP="$ROOT/release/Grok Bot Anywhere-$VERSION-$ARCH.zip"
 ditto -c -k --keepParent "$APP" "$APP_ZIP"
 xcrun notarytool submit "$APP_ZIP" --key "$APPLE_API_KEY" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait
@@ -65,7 +67,7 @@ for attempt in 1 2 3 4; do
   sleep $((attempt * 10))
 done
 xcrun stapler validate "$APP"
-"$NODE" node_modules/electron-builder/cli.js --mac dmg --"$ARCH" --prepackaged "$APP" --config.mac.notarize=false
+"$NODE" node_modules/electron-builder/cli.js --mac dmg --"$ARCH" --prepackaged "$APP" --config.mac.notarize=false --publish never
 [[ -f "$DMG" ]] || { echo "missing $DMG after prepackaged build" >&2; exit 1; }
 xcrun notarytool submit "$DMG" --key "$APPLE_API_KEY" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait
 # CloudKit's ticket-delivery endpoint occasionally drops a connection after
@@ -78,3 +80,16 @@ for attempt in 1 2 3 4; do
   sleep $((attempt * 10))
 done
 xcrun stapler validate "$DMG"
+
+# The in-app updater consumes a zip, not the DMG. Build it from the already
+# signed/notarized/stapled app so Squirrel.Mac can replace the running bundle.
+if [[ "$ARCH" == "arm64" ]]; then
+  ZIP="$ROOT/release/Grok Bot Anywhere-$VERSION-arm64-mac.zip"
+else
+  ZIP="$ROOT/release/Grok Bot Anywhere-$VERSION-mac.zip"
+fi
+rm -f "$ZIP"
+"$NODE" node_modules/electron-builder/cli.js --mac zip --"$ARCH" --prepackaged "$APP" --config.mac.notarize=false --publish never
+[[ -f "$ZIP" ]] || { echo "missing $ZIP after zip build" >&2; exit 1; }
+unzip -t "$ZIP" >/dev/null
+"$NODE" scripts/generate-mac-update-info.mjs --dir release --version "$VERSION"

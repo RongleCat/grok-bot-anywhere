@@ -34,8 +34,8 @@ async function readRuntime(client,bots,previous=emptyRuntime(),credentials){
 }
 
 export class AccountSession {
-  constructor({store,sdk:implementation=sdk,upload,onEvent=()=>{},now=Date.now,initialAccount=undefined,initialBots=undefined,persistLastAccount=true}) {
-    Object.assign(this,{store,sdk:implementation,upload,onEvent,now,persistLastAccount});
+  constructor({store,sdk:implementation=sdk,upload,onEvent=()=>{},onStateChange,now=Date.now,initialAccount=undefined,initialBots=undefined,persistLastAccount=true}) {
+    Object.assign(this,{store,sdk:implementation,upload,onEvent,onStateChange,now,persistLastAccount});
     const cached=persistLastAccount?store.preference('lastAccount'):null;
     this.account=initialAccount??cached?.account??null;this.bots=initialBots??cached?.bots??[];
     this.client=null;this.credentials=null;this.generation=0;this.pending=0;this.transition=false;
@@ -46,14 +46,22 @@ export class AccountSession {
   requireAccount(){if(!this.account)throw new Error('LOGIN_REQUIRED');return this.account.id;}
   requireClient(){if(this.transition)throw new Error('ACCOUNT_BUSY');if(!this.client)throw new Error('LOGIN_REQUIRED');return this.client;}
   assertIdle(){if(this.pending||this.delivery?.active.size||this.delivery?.inflight.size)throw new Error('DELIVERY_IN_PROGRESS');if(this.transition)throw new Error('ACCOUNT_BUSY');}
-  snapshot(){
-    const accountId=this.account?.id;
-    return {account:this.account,connected:!!this.client,accountBusy:this.transition,bots:this.bots,recipients:accountId?this.bots.map(bot=>this.store.recipient(accountId,bot.id)):[],
-      inbox:accountId?this.store.list(accountId).map(({files,...item})=>({...item,files:files.map(({name,bytes})=>({name,bytes}))})):[],
-      theme:this.store.preference('theme')??'system',shortcuts:this.shortcutMap(),runtime:this.runtime,watchErrors:this.watchErrors,backgroundSending:!!this.delivery?.inflight.size,
+  summary(){
+    return {account:this.account,connected:!!this.client,accountBusy:this.transition,bots:this.bots,runtime:this.runtime,
       capabilities:{runtime:typeof this.client?.getRuntimeSettings==='function',statuses:typeof this.client?.listStatuses==='function'||typeof this.client?.listAgentStatuses==='function'}};
   }
-  emit(){if(!this.closed)this.onEvent({event:'state',data:this.snapshot()});}
+  snapshot(){
+    const accountId=this.account?.id;
+    return {...this.summary(),recipients:accountId?this.bots.map(bot=>this.store.recipient(accountId,bot.id)):[],
+      inbox:accountId?this.store.list(accountId).map(({files,...item})=>({...item,files:files.map(({name,bytes})=>({name,bytes}))})):[],
+      theme:this.store.preference('theme')??'system',shortcuts:this.shortcutMap(),watchErrors:this.watchErrors,backgroundSending:!!this.delivery?.inflight.size};
+  }
+  emit(){
+    if(this.closed)return;
+    // AccountManager batches these signals and constructs one combined snapshot.
+    if(this.onStateChange)this.onStateChange();
+    else this.onEvent({event:'state',data:this.snapshot()});
+  }
   async login() {
     this.assertIdle();const generation=++this.generation;
     this.transition=true;this.emit();
@@ -91,7 +99,9 @@ export class AccountSession {
     this.delivery=new Delivery({store:this.store,client,now:this.now,upload:(file,context)=>{
       if(!this.upload)throw new Error('UPLOAD_UNAVAILABLE');
       return this.upload(file,{...context,credentials});
-    },onChange:()=>this.emit()});
+    },onChange:()=>this.emit(),
+      onUploadProgress:this.onStateChange?data=>this.onEvent({event:'upload.progress',data}):undefined
+    });
     this.remember();
     this.emit();
     this.transition=false;this.emit();return {credentials,state:this.snapshot()};
@@ -105,6 +115,14 @@ export class AccountSession {
       const runtime=await readRuntime(client,roster.bots,this.runtime,this.credentials);
       if(generation!==this.generation)throw new Error('LOGIN_CANCELLED');
       this.bots=roster.bots;this.runtime=runtime;
+      // A partial roster is not evidence that a Bot was removed. Keep streams
+      // for queued sends until a subsequent complete refresh as well.
+      if(roster.truncated===false){
+        const retained=new Set(this.bots.map(bot=>bot.id));
+        for(const id of this.sendQueues.keys())retained.add(id);
+        this.stopWatches(retained);
+        for(const id of Object.keys(this.watchErrors))if(!retained.has(id))delete this.watchErrors[id];
+      }
       this.remember();this.emit();return this.snapshot();
     }catch(error){if(generation===this.generation)this.authFailure(error);throw error;}
   }
@@ -202,16 +220,16 @@ export class AccountSession {
   composer(id){const item=this.store.get(id,this.requireAccount());if(!item||!['needs-input','failed'].includes(item.status))throw new Error('RECEIPT_NOT_SENDABLE');return item;}
   async resume(){
     if(!this.client)return;
-    for(const item of this.store.list(this.requireAccount()).reverse()){
+    for(const id of this.store.pendingDirectIds(this.requireAccount())){
       if(!this.client)break;
-      if(item.mode==='direct'&&item.status==='needs-input'&&item.phase==='ready')await this.process(item.id);
+      await this.process(id);
     }
   }
   watch(botId,sessionId=''){
     const client=this.requireClient();if(typeof client.watchBot!=='function')return;
     const accountId=this.requireAccount(),key=`${botId}|${sessionId}`;
     if(this.watches.has(key))return;
-    const control=new AbortController();this.watches.set(key,control);
+    const control=new AbortController();this.watches.set(key,{botId,control});
     const cursorKey=`cursor:${accountId}:${key}`,resumeFrom=this.store.preference(cursorKey);
     void(async()=>{
       try{
@@ -220,7 +238,7 @@ export class AccountSession {
           if(event.type==='message'&&!event.data.replay){
             // The SDK exposes Bot/session events, not a request→reply relation.
             // Attach new live events only to the latest active/sent attempt.
-            const item=this.store.list(accountId).find(row=>row.botId===botId&&row.sessionId===sessionId&&(row.phase==='sending'||['sent','unconfirmed'].includes(row.status)));
+            const item=this.store.latestAttempt(accountId,botId,sessionId);
             if(item&&event.data.entryId!==item.messageId){
               const known=item.replies.some(r=>r.id===event.data.entryId);
               const replies=item.replies.filter(r=>r.id!==event.data.entryId);replies.push({id:event.data.entryId,text:event.data.text});
@@ -229,14 +247,11 @@ export class AccountSession {
               this.emit();
             }
           }
-          if(event.type==='message.deleted'){
-            for(const item of this.store.list(accountId).filter(row=>row.botId===botId&&row.sessionId===sessionId))this.store.update(item.id,accountId,{replies:item.replies.filter(r=>r.id!==event.data.entryId)});
-            this.emit();
-          }
+          if(event.type==='message.deleted'&&this.store.removeReply(accountId,botId,sessionId,event.data.entryId))this.emit();
           if(event.id)this.store.preference(cursorKey,event.id);
         }
       }catch(error){if(!control.signal.aborted){this.watchErrors[botId]='REPLY_DISCONNECTED';this.authFailure(error);this.emit();}}
-      finally{if(this.watches.get(key)===control)this.watches.delete(key);}
+      finally{if(this.watches.get(key)?.control===control)this.watches.delete(key);}
     })();
   }
   authFailure(error){
@@ -269,6 +284,12 @@ export class AccountSession {
   }
   async logout(){if(this.pending||this.delivery?.active.size||this.delivery?.inflight.size)throw new Error('DELIVERY_IN_PROGRESS');++this.generation;this.transition=false;this.stopWatches();this.client=null;this.credentials=null;this.account=null;this.bots=[];this.runtime=emptyRuntime();if(this.persistLastAccount)this.store.preference('lastAccount',null);this.emit();return this.snapshot();}
   async disconnect(){if(!this.isIdle())throw new Error('DELIVERY_IN_PROGRESS');++this.generation;this.transition=false;this.stopWatches();this.client=null;this.credentials=null;this.bots=[];this.runtime=emptyRuntime();this.emit();return this.snapshot();}
-  stopWatches(){for(const control of this.watches.values())control.abort();this.watches.clear();}
+  stopWatches(retained){
+    for(const [key,{botId,control}] of this.watches){
+      if(retained?.has(botId))continue;
+      this.watches.delete(key);
+      control.abort();
+    }
+  }
   close(){this.closed=true;++this.generation;this.stopWatches();}
 }

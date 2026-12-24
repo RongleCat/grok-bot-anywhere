@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version, for example 0.1.5'
+        description: 'Version, for example 0.1.6'
         required: true
-        default: '0.1.5'
+        default: '0.1.6'
   push:
     tags: ['v*']
 
@@ -115,22 +115,70 @@ jobs:
           set -euo pipefail
           APP=$(find desktop/release -maxdepth 3 -name '*.app' | head -n 1)
           DMG=$(find desktop/release -maxdepth 1 -name '*.dmg' | head -n 1)
-          test -n "$APP"; test -n "$DMG"
+          ZIP=$(find desktop/release -maxdepth 1 -name '*-mac.zip' | head -n 1)
+          test -n "$APP"; test -n "$DMG"; test -n "$ZIP"
+          test -f desktop/release/latest-mac.yml
+          test -f "$APP/Contents/Resources/app-update.yml"
+          grep -q '^provider: generic' "$APP/Contents/Resources/app-update.yml"
+          while IFS= read -r bundle; do
+            icon="$(plutil -extract CFBundleIconFile raw "$bundle/Contents/Info.plist")"
+            test -s "$bundle/Contents/Resources/$icon"
+          done < <(find "$APP" -type d \( -name '*.app' -o -name '*.appex' \))
           codesign --verify --deep --strict --verbose=2 "$APP"
           spctl -a -vvv -t exec "$APP"
           file "$APP/Contents/MacOS/Grok Bot Anywhere" | grep -E "${{ matrix.binary_arch }}"
           xcrun stapler validate "$APP"
           xcrun stapler validate "$DMG"
-          shasum -a 256 "$DMG"
+          unzip -t "$ZIP" >/dev/null
+          shasum -a 256 "$DMG" "$ZIP"
 
       - uses: actions/upload-artifact@v4
         with:
           name: macos-${{ matrix.arch }}
-          path: desktop/release/*.dmg
+          path: |
+            desktop/release/*.dmg
+            desktop/release/*-mac.zip
+            desktop/release/latest-mac.yml
           if-no-files-found: error
 
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: macos-*
+          path: desktop/release
+          merge-multiple: true
+
+      # Each architecture writes its own latest-mac.yml. Rebuild the one feed
+      # from both zips so electron-updater can choose the matching architecture.
+      - name: Build the combined macOS update feed
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          version="${tag#v}"
+          package_version="$(node -p "require('./desktop/package.json').version")"
+          test "$package_version" = "$version" || {
+            echo "tag $tag does not match desktop/package.json version $package_version" >&2
+            exit 1
+          }
+          # Upload the same explicit asset names as the generic update feed.
+          for zip in desktop/release/*-mac.zip; do
+            if [[ "$zip" == *" "* ]]; then mv "$zip" "${zip// /.}"; fi
+          done
+          node desktop/scripts/generate-mac-update-info.mjs \
+            --dir desktop/release \
+            --version "$version" \
+            --require-both
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -146,4 +194,6 @@ jobs:
               || gh release view "$tag" >/dev/null
           fi
           gh release edit "$tag" --title "Grok Bot Anywhere $tag" --notes-file "$notes"
-          gh release upload "$tag" desktop/release/*.dmg --clobber
+          gh release upload "$tag" desktop/release/*.dmg desktop/release/*-mac.zip --clobber
+          # Upload the feed last so a tagged release never advertises a zip that is not there yet.
+          gh release upload "$tag" desktop/release/latest-mac.yml --clobber

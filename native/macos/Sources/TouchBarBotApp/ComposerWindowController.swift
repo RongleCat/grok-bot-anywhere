@@ -36,11 +36,12 @@ private final class EventMonitors: @unchecked Sendable {
     var items: [Any] = []
     var timer: Timer?
     func add(_ item: Any) { items.append(item) }
-    func stopTimer() { timer?.invalidate(); timer = nil }
-    deinit {
-        timer?.invalidate()
+    func stop() {
+        timer?.invalidate(); timer = nil
         items.forEach(NSEvent.removeMonitor)
+        items.removeAll()
     }
+    deinit { stop() }
 }
 
 private final class PostedEvent: @unchecked Sendable {
@@ -189,7 +190,6 @@ final class ComposerWindowController: NSWindowController, NSWindowDelegate {
         gate.dismissOnOutside = store.dismissComposerOnOutsideClick
         gate.onHide = { [weak self] in MainActor.assumeIsolated { self?.hide() } }
         panel.contentView = container
-        installMonitors()
         changes = store.objectWillChange.sink { [weak self] in Task { @MainActor in
             guard let self else { return }
             self.gate.dismissOnOutside = self.store.dismissComposerOnOutsideClick
@@ -212,7 +212,7 @@ final class ComposerWindowController: NSWindowController, NSWindowDelegate {
     }
     func hide() {
         gate.outsidePress = nil
-        monitors.stopTimer()
+        monitors.stop()
         store.dictationArmed = false
         store.speech.stop()
         store.composerVisible = false
@@ -280,7 +280,8 @@ final class ComposerWindowController: NSWindowController, NSWindowDelegate {
         gate.updatePassthrough()
     }
     private func startTracking() {
-        monitors.stopTimer()
+        guard monitors.timer == nil else { return }
+        installMonitors()
         let gate = self.gate
         let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { _ in gate.updatePassthrough() }
         RunLoop.main.add(timer, forMode: .common)

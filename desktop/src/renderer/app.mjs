@@ -1,12 +1,15 @@
-import {COLORS,SHAPES,colorHex,createAvatar,renderAvatarSvg} from './avatar-adapter.mjs';
-import {cutoutStack,groupMembers,isGroup,listedBots,placeStack,stackPlan} from './group-avatar.mjs';
+import {COLORS,SHAPES,colorHex,renderAvatarSvg} from './avatar-adapter.mjs';
+import {avatarHost,botAvatar,dropTree,watchAvatarHosts} from './avatar-view.mjs';
+import {groupMembers,isGroup,listedBots} from './group-avatar.mjs';
 import {acceleratorFromEvent,formatAccelerator} from '../shortcuts.mjs';
 import {spliceWechatOrder} from '../share/order.mjs';
 import {coalBallSvg,confirmAccountStill,confirmCopy,toolboxShareOff} from '../shell/actions.mjs';
 import {renderMarkdown} from './markdown.mjs';
+import {historyBatch,HISTORY_PAGE_SIZE} from './history-batch.mjs';
 import {captionGlyph,windowCaptionButtons,windowCaptionLabel} from '../shell/window-chrome.mjs';
 const api=window.anywhere;
-let state,page='bots',selected='',search='',searchOpen=true,grouped=false,avatars=[],busy=false,recordingSlot=null,inboxBot='',inboxFilterController,inboxAvatarObserver,menuReading=false,toastTimer,viewKey='',gridKey='';
+let historyLimit=HISTORY_PAGE_SIZE,historyFilter='';
+let state,page='bots',selected='',search='',searchOpen=true,grouped=false,busy=false,recordingSlot=null,inboxBot='',inboxFilterController,menuReading=false,toastTimer,viewKey='',gridKey='';
 let settingsTab='general',copying=false,confirmState=null,copyOpener=null,moreMenu=null,botDetail=null,avatarEditor=null;
 try{grouped=localStorage.getItem('gba.grouped')==='1';}catch{}
 const chinese=()=>state?.host?.locale?.startsWith('zh')??navigator.language.startsWith('zh');
@@ -71,6 +74,13 @@ const errorMessages={
  LOGIN_ITEM_FAILED:['开机自启动没有写进系统。','Launch at login was not written to the system.'],
  EXPLORER_SYNC_FAILED:['资源管理器右键菜单没有同步。','The Explorer menu did not sync.'],
  EXPLORER_MENU_UNAVAILABLE:['这个系统没有资源管理器右键菜单。','This system has no Explorer menu.'],
+ UPDATE_UNAVAILABLE:['这个版本不能检查更新。','Updates are not available in this build.'],
+ UPDATE_NOT_AVAILABLE:['现在没有可以下载的更新。','There is no update to download right now.'],
+ UPDATE_NOT_DOWNLOADED:['更新还没下载完。','The update is not downloaded yet.'],
+ UPDATE_CHECK_FAILED:['检查更新没有完成，请稍后再试。','Could not check for updates. Try again later.'],
+ UPDATE_DOWNLOAD_FAILED:['更新没有下载完，请重试。','The update did not finish downloading. Try again.'],
+ UPDATE_INSTALL_FAILED:['更新没有安装成功。','Could not install the update.'],
+ UPDATE_FAILED:['更新没有完成，请稍后再试。','The update did not complete. Try again later.'],
  DEEPLINK_IGNORED:['这个链接没有执行。','This link did not run.']
 };
 function toast(message){clearTimeout(toastTimer);$('toast').textContent=message;$('toast').hidden=false;toastTimer=setTimeout(()=>$('toast').hidden=true,5000);}
@@ -95,53 +105,8 @@ function botsForAccount(accountId){
  return bots.map((bot,index)=>({bot,index,order:recipientOf(bot)?.order??0})).filter(item=>visible.has(item.bot.id)).sort((a,b)=>a.order-b.order||a.index-b.index).map(item=>item.bot);
 }
 function avatar(bot,size=48){
- const members=groupMembers(bot,state?.bots??[]);
- if(members.length>=2)return avatarStack(members,size);
- return singleAvatar(members[0]??bot,size);
+ return botAvatar(bot,size,{bots:state.bots,theme:state.theme,isMainBot,isRunningBot});
 }
-function pictureUrl(bot){
- const value=bot.avatar?.kind==='picture'?bot.avatar.picture?.url:'';
- if(typeof value!=='string'||!value)return '';
- try{const url=new URL(value);return ['https:','data:','blob:'].includes(url.protocol)?url.href:'';}catch{return '';}
-}
-function paintCharacter(target,bot,size,still=false){
- target.classList.remove('picture');
- requestAnimationFrame(()=>{if(!target.isConnected)return;const handle=createAvatar(target,{agentId:bot.id,shape:bot.avatarShape,color:bot.avatarColor,size,main:!still&&isMainBot(bot),state:still?'idle':isRunningBot(bot)?'working':'idle',theme:state.theme==='system'?'auto':state.theme,reducedMotion:still||matchMedia('(prefers-reduced-motion:reduce)').matches});target.__avatar=handle;avatars.push(handle);});
-}
-function singleAvatar(bot,size,still=false){
- const target=el('div','avatar');target.style.width=target.style.height=`${size}px`;
- const url=pictureUrl(bot);
- if(url){
-  const image=el('img');image.alt='';image.decoding='async';
-  image.addEventListener('error',()=>{if(!target.isConnected)return;image.remove();paintCharacter(target,bot,size,still);},{once:true});
-  image.src=url;target.classList.add('picture');target.append(image);return target;
- }
- paintCharacter(target,bot,size,still);
- return target;
-}
-function avatarStack(members,size){
- const plan=stackPlan(members),root=el('div','avatar-stack');
- root.style.width=root.style.height=`${size}px`;root.dataset.count=String(plan.count);
- const faceSize=Math.round(size*plan.ratio);
- const add=node=>{const face=el('div','stack-face');face.append(node);root.append(face);return face;};
- if(plan.extra){const badge=add(el('span','stack-more',`+${plan.extra}`));badge.style.fontSize=`${(faceSize*0.34).toFixed(1)}px`;}
- for(const member of plan.shown)add(singleAvatar(member,faceSize,true));
- placeStack(root);root.__cutout=cutoutStack(root);
- return root;
-}
-function dropTree(root){
- for(const stack of root.querySelectorAll?.('.avatar-stack')??[]){stack.__cutout?.();stack.__cutout=null;}
- for(const face of root.querySelectorAll?.('.avatar')??[]){
-  const handle=face.__avatar;if(!handle)continue;
-  handle.destroy();const index=avatars.indexOf(handle);if(index>=0)avatars.splice(index,1);face.__avatar=null;
- }
-}
-function mountHost(face){
- if(face.dataset.ready==='1')return;
- const bot=state.bots.find(item=>item.id===face.dataset.bot);if(!bot)return;
- face.dataset.ready='1';face.replaceChildren(avatar(bot,Number(face.dataset.size)||32));
-}
-function clearHost(face){dropTree(face);face.replaceChildren();delete face.dataset.ready;}
 function icon(name){
  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
  svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('fill','none');svg.setAttribute('stroke','currentColor');
@@ -165,17 +130,16 @@ function icon(name){
  if(name==='group'){for(const attrs of [{width:'7',height:'5',x:'7',y:'7',rx:'1'},{width:'7',height:'5',x:'10',y:'12',rx:'1'}]){const rect=document.createElementNS('http://www.w3.org/2000/svg','rect');for(const [key,value] of Object.entries(attrs))rect.setAttribute(key,value);svg.append(rect);}}
  return svg;
 }
-function viewSignature(){
- const bots=orderedBots().map(bot=>{const recipient=recipientOf(bot);return [bot.id,bot.accountId??'',bot.name,bot.description??'',bot.kind??'',bot.memberAgentIds??[],bot.avatarShape??'',bot.avatarColor??'',bot.avatar?.kind==='picture'?bot.avatar.picture?.url??'':'',recipient?.order??0];});
+function viewSignature(visible,history){
+ const bots=visible.map(bot=>{const recipient=recipientOf(bot);return [bot.id,bot.accountId??'',bot.name,bot.description??'',bot.kind??'',isMainBot(bot),bot.memberAgentIds??[],bot.avatarShape??'',bot.avatarColor??'',bot.avatar?.kind==='picture'?bot.avatar.picture?.url??'':'',recipient?.order??0];});
  const accounts=(state.accounts??[]).map(entry=>[entry.account?.id,entry.account?.name,entry.checked,entry.connected,entry.busy,entry.botCount??0]);
- const running=orderedBots().filter(isRunningBot).map(bot=>`${bot.accountId??''}:${bot.id}`).sort();
+ const running=visible.filter(isRunningBot).map(bot=>`${bot.accountId??''}:${bot.id}`).sort();
  const pins=checkedAccounts().flatMap(entry=>(entry.runtime?.pinnedAgentIds??[]).map(id=>`${entry.account?.id??''}:${id}`));
  const sections=checkedAccounts().flatMap(entry=>(entry.runtime?.sections??[]).map(section=>[entry.account?.id??'',section.id,section.name,section.agentIds,section.collapsed]));
- return JSON.stringify({theme:state.theme,material:state.host?.material??'',platform:state.host?.platform??'',locale:state.host?.locale??'',preview:!!state.host?.preview,issue:state.host?.issue??'',connected:!!state.connected,adding:!!state.addingAccount,accounts,page,selected,search,searchOpen,grouped,busy,recording:recordingSlot??'',inboxBot,menuReading,settingsTab,openAtLogin:!!state.host?.openAtLogin,touchBarPinned:!!state.host?.touchBarPinned,shortcuts:state.shortcuts??null,prefs:state.composerPrefs??null,cli:state.host?.cli??null,save:state.host?.save??null,running,pins,sections,bots,menu:page==='settings'?state.host?.menu??null:null,inbox:page==='inbox'?state.inbox??null:null});
+ return JSON.stringify({theme:state.theme,material:state.host?.material??'',platform:state.host?.platform??'',locale:state.host?.locale??'',preview:!!state.host?.preview,issue:state.host?.issue??'',connected:!!state.connected,adding:!!state.addingAccount,accounts,page,selected,search,searchOpen,grouped,busy,recording:recordingSlot??'',inboxBot,menuReading,settingsTab,update:page==='settings'&&settingsTab==='general'?state.host?.update?.status:null,openAtLogin:!!state.host?.openAtLogin,touchBarPinned:!!state.host?.touchBarPinned,shortcuts:state.shortcuts??null,prefs:state.composerPrefs??null,cli:state.host?.cli??null,save:state.host?.save??null,running,pins,sections,bots,menu:page==='settings'?state.host?.menu??null:null,inbox:history});
 }
-function botRowKey(bot,running){
- const recipient=recipientOf(bot);
- return [bot.id,bot.accountId??'',bot.name,bot.description??'',recipient?.enabled?1:0,running.has(`${bot.accountId??''}:${bot.id}`)?1:0,(bot.memberAgentIds??[]).join(','),bot.avatarShape??'',bot.avatarColor??'',bot.avatar?.kind==='picture'?bot.avatar.picture?.url??'':''].join('\u0001');
+function botRowKey(bot){
+ return [bot.id,bot.accountId??'',bot.name,bot.description??'',isMainBot(bot)?1:0,isRunningBot(bot)?1:0,(bot.memberAgentIds??[]).join(','),bot.avatarShape??'',bot.avatarColor??'',bot.avatar?.kind==='picture'?bot.avatar.picture?.url??'':''].join('\u0001');
 }
 function visibleBots(){
  const query=search.toLocaleLowerCase();
@@ -223,9 +187,8 @@ function sidebarGroups(){
  return accounts.map(entry=>({account:entry,sections:sidebarSectionsFor(entry.account?.id)}));
 }
 function sidebarEntries(){return sidebarGroups().flatMap(group=>group.sections);}
-function gridIdentity(){
- const running=new Set(orderedBots().filter(isRunningBot).map(bot=>`${bot.accountId??''}:${bot.id}`));
- const rows=sidebarGroups().map(group=>[group.account?.account?.id??'',group.sections.map(section=>[section.title,section.bots.map(bot=>botRowKey(bot,running)).join('\u0002')].join('\u0001')).join('\u0004')].join('\u0003')).join('\u0005');
+function gridIdentity(groups){
+ const rows=groups.map(group=>[group.account?.account?.id??'',group.account?.account?.name??'',group.sections.map(section=>[section.title,section.bots.map(botRowKey).join('\u0002')].join('\u0001')).join('\u0004')].join('\u0003')).join('\u0005');
  return [state.theme??'',grouped?1:0,rows].join('\u0006');
 }
 function paintGridSelection(){
@@ -238,8 +201,7 @@ function paintGridSelection(){
 function paintGridDots(){
  for(const cell of $('grid').querySelectorAll('.bot-cell')){
   const face=cell.querySelector('.bot-face');if(!face)continue;
-  const bot=state.bots.find(item=>item.id===cell.dataset.id&&(!cell.dataset.accountId||item.accountId===cell.dataset.accountId));
-  const on=!!recipientOf(bot)?.enabled;
+  const on=!!recipientOf({id:cell.dataset.id,accountId:cell.dataset.accountId})?.enabled;
   const dot=face.querySelector('.bot-dot');
   if(on&&!dot)face.append(el('span','bot-dot'));
   else if(!on&&dot)dot.remove();
@@ -280,7 +242,6 @@ function paintWindowControls(){
  }
 }
 function render(){
- if(moreMenu)closeMoreMenu();
  const visible=orderedBots();
  if(!visible.some(bot=>bot.id===selected)){
   const current=state.bots.find(bot=>bot.id===selected);
@@ -288,19 +249,17 @@ function render(){
   selected=visible.find(bot=>name&&isGroup(bot)&&bot.name.trim()===name)?.id??visible[0]?.id??'';
  }
  if(inboxBot&&!state.bots.some(bot=>bot.id===inboxBot))inboxBot='';
- const key=viewSignature();
+ if(page!=='inbox'||historyFilter!==inboxBot){historyLimit=HISTORY_PAGE_SIZE;historyFilter=inboxBot;}
+ const history=page==='inbox'?historyBatch(state.inbox,inboxBot,historyLimit):null;
+ const key=viewSignature(visible,history);
  if(key===viewKey){paintGridDots();return;}
+ if(moreMenu)closeMoreMenu();
  inboxFilterController?.abort();
- inboxAvatarObserver?.disconnect();
  viewKey=key;
- const nextGrid=gridIdentity();
+ const groups=sidebarGroups(),nextGrid=gridIdentity(groups);
  const keepGrid=nextGrid===gridKey&&!!$('grid').querySelector('.bot-cell');
- if(keepGrid)dropTree($('content'));
- else{
-  for(const stack of document.querySelectorAll('.avatar-stack')){stack.__cutout?.();stack.__cutout=null;}
-  for(const handle of avatars)handle.destroy();avatars=[];
-  gridKey=nextGrid;
- }
+ dropTree($('content'));
+ if(!keepGrid){dropTree($('grid'));gridKey=nextGrid;}
  document.documentElement.lang=chinese()?'zh-CN':'en';document.documentElement.dataset.theme=state.theme;
  document.documentElement.dataset.material=state.host?.material||'none';
  document.documentElement.classList.toggle('os-mac',state.host?.platform==='darwin');
@@ -323,17 +282,16 @@ function render(){
  groupToggle.title=groupToggle.getAttribute('aria-label');
  groupToggle.replaceChildren(icon('group'));
  $('search').placeholder=t('搜索','Search');$('search').setAttribute('aria-label',$('search').placeholder);
- if(keepGrid)paintGridSelection();else renderGrid();
+ if(keepGrid)paintGridSelection();else renderGrid(groups);
  paintGridDots();
- renderNav();renderMain();
+ renderNav();renderMain(history);
  document.documentElement.dataset.ready='true';
  refreshOverlayScroll();
  paintOverlay();
 }
-function renderGrid(){
+function renderGrid(groups){
  const grid=$('grid'),top=grid.scrollTop,left=grid.scrollLeft;
  grid.replaceChildren();
- const groups=sidebarGroups();
  const bots=groups.flatMap(group=>group.sections.flatMap(section=>section.bots));
  if(!bots.length){grid.append(el('p','list-empty',state.bots.length?t('没有匹配的 Bot','No matching Bots'):state.accounts?.length?t('勾选一个账号，Bot 会出现在这里','Check an account to show its Bots'):t('登录后，Bot 会出现在这里','Bots show up here after you sign in')));return;}
  for(const group of groups){
@@ -348,7 +306,7 @@ function renderGrid(){
    for(const bot of section.bots){
     const recipient=recipientOf(bot),active=page==='bots'&&bot.id===selected,cell=el('button',`bot-cell${active?' selected':''}`);cell.type='button';cell.dataset.id=bot.id;if(bot.accountId)cell.dataset.accountId=bot.accountId;
     cell.setAttribute('aria-pressed',String(active));cell.title=t(`拖放文件给 ${bot.name}`,`Drop files for ${bot.name}`);
-    const face=el('div','bot-face');face.append(avatar(bot,34));if(recipient?.enabled)face.append(el('span','bot-dot'));
+    const face=el('div','bot-face');face.append(avatarHost(34,()=>avatar(bot,34)));if(recipient?.enabled)face.append(el('span','bot-dot'));
     const meta=el('span','bot-meta');meta.append(el('span','bot-cell-name',bot.name));
     if(bot.description)meta.append(el('span','bot-cell-sub',bot.description));
     cell.append(face,meta);
@@ -361,6 +319,7 @@ function renderGrid(){
   }
  }
  grid.scrollTop=top;grid.scrollLeft=left;
+ watchAvatarHosts(grid);
 }
 function renderNav(){
  $('navigation').replaceChildren();
@@ -379,15 +338,16 @@ function titlebarLabel(){
  if(page==='settings')return t('设置','Settings');
  return state.bots.find(item=>item.id===selected)?.name||t('你的 Bot','Your Bots');
 }
-function renderMain(){
+function renderMain(history){
  // 同页刷新保滚动；切 Bot/页面仍回顶
  // 2026-10-31 content.scrollTop / dataset.view：重建前后
  const content=$('content'),top=content.scrollTop,view=`${page}\0${selected}\0${inboxBot}\0${settingsTab}`;
  const same=content.dataset.view===view;
  content.replaceChildren();
- if(page==='inbox')renderInbox(content);else if(page==='settings')renderSettings(content);else renderChat(content);
+ if(page==='inbox')renderInbox(content,history);else if(page==='settings')renderSettings(content);else renderChat(content);
  content.dataset.view=view;
  content.scrollTop=same?top:0;
+ watchAvatarHosts(content);
 }
 function settingRow(label,control,help){
  const row=el('div','group-row'),copy=el('div','group-copy');
@@ -489,24 +449,23 @@ function memberList(members){
  for(const member of members){
   const row=el('button','member-row');row.type='button';
   row.setAttribute('aria-label',t(`打开 ${member.name}`,`Open ${member.name}`));
-  row.append(singleAvatar(member,32),el('span','member-name',member.name));
+  row.append(avatarHost(32,()=>botAvatar(member,32,{bots:[],theme:state.theme,isMainBot,isRunningBot})),el('span','member-name',member.name));
   row.addEventListener('click',()=>{selected=member.id;page='bots';void api.noteBot(member.id).catch(()=>{});render();$('content').scrollTop=0;});
   panel.append(row);
  }
  return panel;
 }
 function statusLabel(item){return {sent:t('已发送','Sent'),unconfirmed:t('未确认','Unconfirmed'),failed:t('失败','Failed'),expired:t('过期','Expired'),'needs-input':t('待发送','Waiting')}[item.status]??item.status;}
-function renderInbox(content){
+function renderInbox(content,{items,more}){
  const pageEl=el('div','page');
  pageEl.append(inboxBotFilter());
- const items=inboxBot?state.inbox.filter(item=>item.botId===inboxBot):state.inbox;
  if(!state.inbox.length){pageEl.append(el('p','empty-note',t('还没有发送记录。','No sends yet.')));content.append(pageEl);return;}
  if(!items.length){pageEl.append(el('p','empty-note',t('这个 Bot 还没有发送记录。','This Bot has no sends yet.')));content.append(pageEl);return;}
  const list=el('section','group');
  for(const item of items){
   const row=el('article','receipt'),top=el('div','receipt-top'),label=el('div','receipt-label');
   const bot=state.bots.find(entry=>entry.id===item.botId&&(!item.accountId||entry.accountId===item.accountId));
-  if(bot){const face=el('div','face-host');face.dataset.bot=bot.id;face.dataset.size='32';top.append(face);}
+  if(bot)top.append(avatarHost(32,()=>avatar(bot,32)));
   label.append(el('h2','',item.title||item.botName),el('div','receipt-meta',[bot?.accountName,new Date(item.createdAt).toLocaleString(document.documentElement.lang)].filter(Boolean).join(' · ')));
   top.append(label,el('span',`status ${item.status}`,['uploading','sending'].includes(item.phase)?t('正在发送','Sending'):statusLabel(item)));row.append(top);
   if(item.text)row.append(el('p','record-text',item.text));
@@ -519,11 +478,22 @@ function renderInbox(content){
   for(const reply of item.replies??[])row.append(el('p','reply',reply.text));
   list.append(row);
  }
- pageEl.append(list);content.append(pageEl);
- inboxAvatarObserver=new IntersectionObserver(entries=>{
-  for(const entry of entries){if(!entry.isIntersecting){clearHost(entry.target);continue;}mountHost(entry.target);}
- },{root:content,rootMargin:'80px 0px'});
- for(const face of list.querySelectorAll('.face-host'))inboxAvatarObserver.observe(face);
+ pageEl.append(list);
+ if(more){
+  const load=()=>{
+   if(!button.isConnected)return;
+   historyLimit+=HISTORY_PAGE_SIZE;
+   render();
+  };
+  const button=smallButton(t('加载更多','Load more'),load,'secondary');
+  pageEl.append(button);
+  const observer=new IntersectionObserver(entries=>{
+   if(entries.some(entry=>entry.isIntersecting))load();
+  },{root:content,rootMargin:'0px 0px 160px'});
+  observer.observe(button);
+  inboxFilterController.signal.addEventListener('abort',()=>observer.disconnect(),{once:true});
+ }
+ content.append(pageEl);
 }
 function inboxBotFilter(){
  const wrap=el('div','bot-filter'),field=el('div','bot-filter-field'),input=el('input','bot-filter-input'),menu=el('div','bot-filter-menu');
@@ -538,37 +508,28 @@ function inboxBotFilter(){
   const bots=orderedBots().filter(bot=>!q||bot.name.toLocaleLowerCase().includes(q));
   return [...(q?[]:[{id:'',name:t('全部','All'),bot:null}]),...bots.map(bot=>({id:bot.id,name:bot.name,bot}))];
  };
- let observer;
- const dropAvatars=root=>{observer?.disconnect();for(const face of root.querySelectorAll('.face-host'))clearHost(face);};
- const watchFaces=()=>{
-  observer?.disconnect();
-  observer=new IntersectionObserver(entries=>{
-   for(const entry of entries){if(!entry.isIntersecting){clearHost(entry.target);continue;}mountHost(entry.target);}
-  },{root:menu,rootMargin:'48px 0px'});
-  for(const face of menu.querySelectorAll('.face-host'))observer.observe(face);
- };
  const choose=id=>{inboxBot=id;render();};
- const close=()=>{menu.hidden=true;input.setAttribute('aria-expanded','false');query='';input.value=current()?.name??'';dropAvatars(menu);menu.replaceChildren();};
+ const close=()=>{menu.hidden=true;input.setAttribute('aria-expanded','false');query='';input.value=current()?.name??'';dropTree(menu);menu.replaceChildren();};
  const mark=scroll=>{
   const options=[...menu.querySelectorAll('.bot-filter-option')];
   options.forEach((option,index)=>{const selected=option.dataset.id===inboxBot;option.classList.toggle('highlighted',index===highlight);option.classList.toggle('selected',selected);option.setAttribute('aria-selected',String(selected));});
   if(scroll)options[highlight]?.scrollIntoView({block:'nearest'});
  };
  const paint=()=>{
-  dropAvatars(menu);menu.replaceChildren();
+  dropTree(menu);menu.replaceChildren();
   const list=rows();
   if(!list.length){menu.append(el('p','bot-filter-empty',t('没有匹配的 Bot','No matching Bots')));return;}
   highlight=Math.min(highlight,list.length-1);
   list.forEach((row,index)=>{
    const option=el('button',`bot-filter-option${row.id===inboxBot?' selected':''}${index===highlight?' highlighted':''}`);
    option.type='button';option.dataset.id=row.id;option.setAttribute('role','option');option.setAttribute('aria-selected',String(row.id===inboxBot));
-   if(row.bot){const face=el('div','face-host');face.dataset.bot=row.bot.id;face.dataset.size='24';option.append(face);}else option.append(el('span','bot-filter-spacer'));
+   if(row.bot)option.append(avatarHost(24,()=>avatar(row.bot,24)));else option.append(el('span','bot-filter-spacer'));
    option.append(el('span','bot-filter-name',row.name));
    option.addEventListener('click',()=>choose(row.id));
    option.addEventListener('pointerenter',()=>{if(highlight===index)return;highlight=index;mark(false);});
    menu.append(option);
   });
-  watchFaces();
+  watchAvatarHosts(menu,48);
   mark(true);
  };
  const open=()=>{
@@ -629,6 +590,53 @@ function hostSwitch(label,help,checked,aria,apply){
  input.addEventListener('change',()=>{const next=input.checked;run(async()=>{try{await apply(next);}catch(error){input.checked=!next;throw error;}});});
  row.append(copy,input);return row;
 }
+function updateHelp(update){
+ const reason=update?.reason;
+ if(reason==='PLATFORM')return t('应用内更新目前只支持 macOS。','In-app updates are available on macOS only.');
+ if(reason==='PREVIEW')return t('预览模式不检查更新。','Updates are off in preview mode.');
+ if(reason==='UNPACKAGED')return t('开发版不检查更新；打包版会在启动后自动检查。','Updates are checked in the packaged app. This development build does not check.');
+ if(reason==='READ_ONLY_LOCATION')return t('请先把应用拖进「应用程序」，再检查更新。','Move the app to Applications before checking for updates.');
+ if(reason==='NO_UPDATE_CONFIG')return t('这个安装包没有更新配置，请重新下载。','This build has no update configuration. Download it again.');
+ switch(update?.status){
+  case 'checking':return t('正在检查更新…','Checking for updates…');
+  case 'up-to-date':return t('已经是最新版本。','You are on the latest version.');
+  case 'available':return t(`新版本 ${update.version||''} 可以下载。`,`Version ${update.version||''} is available.`);
+  case 'downloading':return t(`正在下载更新 ${update.progress?.percent??0}%`,`Downloading update ${update.progress?.percent??0}%`);
+  case 'downloaded':return t(`版本 ${update.version||''} 已下载，重启后安装。`,`Version ${update.version||''} is downloaded. Restart to install it.`);
+  case 'installing':return t('正在重启安装…','Restarting to install…');
+  case 'error':{const pair=errorMessages[update.error];return pair?t(...pair):t('更新没有完成，请稍后再试。','The update did not complete. Try again later.');}
+  default:return t('启动后会自动检查；也可以现在检查。','Checked automatically after launch; you can check now.');
+ }
+}
+function updatesPanel(){
+ if(state.host?.platform!=='darwin')return null;
+ const update=state.host?.update??{};
+ const section=el('section','group');
+ const row=el('div','group-row'),copy=el('div','group-copy');
+ const version=update.currentVersion?` ${update.currentVersion}`:'';
+ const help=el('div','group-help',updateHelp(update));help.id='update-help';
+ copy.append(el('div','group-label',t(`版本${version}`,`Version${version}`)),help);
+ const actions=el('div','row-actions');
+ if(update.status==='downloaded'){
+  const install=smallButton(t('重启并安装','Restart and install'),()=>api.installUpdate(),'primary');
+  install.disabled=busy||!update.canInstall;actions.append(install);
+ }else if(update.status==='available'){
+  actions.append(smallButton(t('下载更新','Download update'),()=>api.downloadUpdate(),'primary'));
+ }else if(!['downloading','installing'].includes(update.status)){
+  const check=smallButton(t('检查更新','Check for updates'),()=>api.checkUpdates(),'secondary');
+  check.disabled=!update.canCheck;actions.append(check);
+ }
+ if(['available','downloading','downloaded'].includes(update.status)){
+  actions.append(smallButton(t('更新说明','What’s new'),()=>api.openUpdateNotes(),'secondary'));
+ }
+ row.append(copy,actions);section.append(row);
+ if(update.status==='downloading'){
+  const bar=el('div','update-progress');bar.id='update-progress';
+  bar.setAttribute('role','progressbar');bar.setAttribute('aria-valuemin','0');bar.setAttribute('aria-valuemax','100');bar.setAttribute('aria-valuenow',String(update.progress?.percent??0));
+  const fill=el('div','update-progress-fill');fill.style.width=`${update.progress?.percent??0}%`;bar.append(fill);section.append(bar);
+ }
+ return section;
+}
 function renderSettings(content){
  const pageEl=el('div','page');
  pageEl.append(settingsTabBar());
@@ -670,6 +678,7 @@ function renderSettings(content){
   const choice=el('button',state.theme===value?'selected':'',label);choice.type='button';choice.addEventListener('click',()=>run(()=>api.theme(value)));themes.append(choice);
  }
  themeRow.append(themes);appearance.append(themeRow);if(settingsTab==='general')panel.append(account,appearance);
+ const updates=updatesPanel();if(updates&&settingsTab==='general')panel.append(updates);
  const keys=el('section','group');
  keys.append(shortcutRow('compose',t('通用快捷键','General shortcut'),t('打开上次用过的 Bot。点按键，再按下组合。Esc 取消。','Opens the Bot you used last. Click the key, then press a combination. Esc cancels.')));
  keys.append(shortcutRow('open',t('在 Grok Bot 中打开','Open in Grok Bot'),t('打开上次选中的 Bot。链接是 grokbot://app/v1/agent?id= 加上这个 Bot 的编号。','Opens the Bot you selected last. The link is grokbot://app/v1/agent?id= plus that Bot id.')));
@@ -1017,6 +1026,7 @@ function attachOverlayScroll(scroller){
   if(event.button!==0)return;
   event.preventDefault();
   event.stopPropagation();
+  thumb.setPointerCapture(event.pointerId);
   thumb.classList.add('dragging');
   show();
   const startY=event.clientY,startScroll=scroller.scrollTop;
@@ -1026,9 +1036,12 @@ function attachOverlayScroll(scroller){
    scroller.scrollTop=startScroll+(ev.clientY-startY)*(room/Math.max(1,scroller.clientHeight-bar));
    layout();
   };
-  const up=()=>{thumb.classList.remove('dragging');thumb.removeEventListener('pointermove',move);thumb.removeEventListener('pointerup',up);hideSoon();};
   thumb.addEventListener('pointermove',move);
-  thumb.addEventListener('pointerup',up);
+  thumb.addEventListener('lostpointercapture',()=>{
+   thumb.classList.remove('dragging');
+   thumb.removeEventListener('pointermove',move);
+   hideSoon();
+  },{once:true});
  });
  function cleanup(){clearTimeout(hideTimer);observer.disconnect();thumb.remove();delete scroller.dataset.overlayScroll;scroller.__overlayLayout=null;}
  scroller.__overlayLayout=layout;
@@ -1051,11 +1064,16 @@ function mountOverlayScroll(){
   node.querySelectorAll?.('.bot-filter-menu,.record-text,.reply').forEach(attachOverlayScroll);
  };
  const changes=new MutationObserver(records=>{
+  let changed=false;
   for(const record of records){
+   // A virtualized avatar has a fixed-size host. Scrolling one row into
+   // view must not remeasure every scrollbar in the history.
+   if(record.target.closest?.('.face-host'))continue;
+   changed=true;
    for(const node of record.removedNodes)detach(node);
    for(const node of record.addedNodes)scan(node);
   }
-  refreshOverlayScroll();
+  if(changed)refreshOverlayScroll();
  });
  changes.observe($('content'),{childList:true,subtree:true});
  changes.observe($('grid'),{childList:true,subtree:true});
@@ -1104,6 +1122,7 @@ function paintOverlay(){
  if(!copying&&!confirmState&&!botDetail&&!avatarEditor){
   if(!layer)return;
   const opener=layer.__opener??null;
+  dropTree(layer);
   layer.remove();
   setBackgroundInert(false);
   focusOpener(opener);
@@ -1118,6 +1137,7 @@ function paintOverlay(){
  layer.setAttribute('aria-modal','true');
  layer.__opener=copying?(copyOpener??layer.__opener??null):(avatarEditor?.opener??botDetail?.opener??confirmState?.opener??layer.__opener??null);
  setBackgroundInert(true);
+ dropTree(layer);
  layer.replaceChildren();
  layer.onclick=null;
  if(avatarEditor){
@@ -1220,15 +1240,42 @@ api.onWindowState(next=>{
  windowChrome={maximized:!!next?.maximized,focused:next?.focused!==false,inset:Number(next?.inset)||0};
  paintWindowControls();
 });
+// Replace snapshots while hidden. The next visible frame only needs the latest one.
+let deferred=false;
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden||!deferred)return;
+ deferred=false;
+ if(state)render();
+});
 api.onChange(message=>{
+ if(!['navigate','composer','toast','state','update'].includes(message.event))return;
  if(message.event==='navigate'&&message.data?.page)page=message.data.page;
  if(message.event==='composer'&&message.data?.botId)selected=message.data.botId;
  if(message.event==='toast'){
   const code=typeof message.data==='string'?message.data:message.data?.code;
   const pair=errorMessages[code];
   toast(pair?t(...pair):t('操作没有完成，请重试。','The operation did not complete. Please try again.'));
+  return;
  }
  if(message.event==='state')state=message.data;
+ if(message.event==='update'&&state){
+  state.host={...(state.host??{}),update:message.data};
+  if(page!=='settings'||settingsTab!=='general')return;
+  if(document.hidden){deferred=true;viewKey='';return;}
+  if(message.data?.status==='downloading'){
+   // Keep the settings controls alive while the progress bar ticks.
+   const percent=message.data.progress?.percent??0,bar=document.getElementById('update-progress');
+   if(bar){
+    bar.setAttribute('aria-valuenow',String(percent));
+    const fill=bar.querySelector('.update-progress-fill');if(fill)fill.style.width=`${percent}%`;
+    const help=document.getElementById('update-help');if(help)help.textContent=updateHelp(message.data);
+    return;
+   }
+  }
+  render();
+  return;
+ }
+ if(document.hidden){deferred=true;return;}
  if(state)render();
 });
 try{state=await api.state();selected=orderedBots()[0]?.id??'';if(selected)void api.noteBot(selected).catch(()=>{});render();}catch{toast(t('应用没有打开，请再试一次。','The app did not open. Please try again.'));}

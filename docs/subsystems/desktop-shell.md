@@ -20,9 +20,12 @@
 | 文件 | 作用 |
 | --- | --- |
 | `desktop/src/main/main.mjs` | 主进程全部系统集成 |
+| `desktop/src/main/window-state.mjs` | 为输入框、头像窗、宫格和原生伴侣裁剪状态 |
 | `desktop/src/main/rpc.mjs` | 主进程 ↔ 服务进程 JSON RPC |
 | `desktop/src/main/companion.mjs` | 启动原生伴侣、转发 NDJSON 请求 |
 | `desktop/src/main/share-menu.mjs` | 分享菜单宿主安装/更新状态 |
+| `desktop/src/main/updater.mjs` | macOS 应用内更新（electron-updater） |
+| `desktop/src/shell/update-state.mjs` | 更新状态机与渲染层契约（纯函数） |
 | `desktop/src/main/cli-bridge.mjs` | `grok-bot` 命令与 skill 安装 |
 | `desktop/src/main/credentials.mjs` | safeStorage 保险箱 |
 | `desktop/src/main/selection.mjs` | Finder / Explorer 选区读取（Windows 常驻 PowerShell） |
@@ -43,6 +46,12 @@
 macOS 使用 `hiddenInset` + vibrancy；Windows 使用 `frame:false` + 自绘最小化/最大化/关闭（仅主窗口），并补回 `Ctrl+A/C/V/X/Z/Y`。Linux 走 Electron 默认路径，未验证。
 
 macOS 的头像窗和宫格是输入框的 AppKit 子窗口，拖动时由系统一起移动。不要再在 `move` 事件里逐帧 `setBounds`：原生拖拽循环会节流 JS，头像会明显落后于卡片。Windows 暂保留事件驱动布局，待实机验证子窗口跟随。
+
+## 后台资源与状态推送
+
+- 主窗口隐藏或最小化时，主进程只保留最新状态。窗口重新显示或还原时补发一次。浮窗关闭时也暂停状态推送，再次唤醒时先更新名单和草稿。
+- 输入框卡片只需要未解除的发送暂停项和当前进度条对应的记录摘要。头像窗、宫格无需收件历史。原生伴侣只接收名单、账号 ID、运行状态与暂停摘要，相同快照复用上次请求。
+- 分享菜单等账号初始化结束再同步。启动、同步或升级时均不自动重启 Finder。保存目录的监听随设置开关启停，见[分享菜单](share-menu.md)。
 
 ## 托盘与后台
 
@@ -80,6 +89,10 @@ macOS 的头像窗和宫格是输入框的 AppKit 子窗口，拖动时由系统
 - 注册表先写新树再删旧父键；失败回滚本次创建的键；关闭功能只删自己的键。
 - 每次拒绝写一行脱敏日志到 `userData/logs/explorer-forward.log`。
 - 未验证：Windows 11 新菜单里的位置、15 项多选上限、多标签 Explorer 只返回第一个标签的选区。
+
+## 应用内更新
+
+只对打包后的 macOS 生效；主进程持有 `UpdateManager`，通过 `host.update` 把状态推给设置页。Feed、产物形状与安全边界见 [应用内更新](updates.md)。
 
 ## CLI 与 skill
 

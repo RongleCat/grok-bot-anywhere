@@ -15,6 +15,7 @@
 - [投递服务](docs/subsystems/delivery-service.md)
 - [分享菜单](docs/subsystems/share-menu.md)
 - [原生伴侣](docs/subsystems/native-companion.md)
+- [应用内更新](docs/subsystems/updates.md)
 - [构建](docs/runbooks/build.md)
 - [测试](docs/runbooks/test.md)
 - [发布](docs/runbooks/release.md)

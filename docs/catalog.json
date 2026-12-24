@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-11-13",
+  "updated": "2026-12-24",
   "entry": "docs/README.md",
   "pages": [
     {
@@ -31,7 +31,7 @@
       "id": "subsystems-desktop-shell",
       "title": "桌面外壳",
       "path": "docs/subsystems/desktop-shell.md",
-      "summary": "Electron 主进程、窗口、托盘、全局快捷键、深链、登录项与单实例。",
+      "summary": "Electron 主进程、后台窗口状态推送、托盘、全局快捷键、深链、登录项与单实例。",
       "tags": [
         "desktop",
         "electron",
@@ -41,10 +41,24 @@
       "status": "current"
     },
     {
+      "id": "subsystems-updates",
+      "title": "应用内更新（macOS）",
+      "path": "docs/subsystems/updates.md",
+      "summary": "macOS arm64/x64 应用内更新：GitHub 最新 Release feed、zip、sha512、签名校验、状态机与打包产物。",
+      "tags": [
+        "macos",
+        "update",
+        "release",
+        "electron-updater",
+        "packaging"
+      ],
+      "status": "current"
+    },
+    {
       "id": "subsystems-renderer-ui",
       "title": "渲染层与界面",
       "path": "docs/subsystems/renderer-ui.md",
-      "summary": "主窗口页面、多账号侧栏、悬浮输入框、Tab 宫格、保存设置与进程隔离。",
+      "summary": "主窗口与多账号侧栏、头像按需回收、发送记录分批加载、悬浮输入框与保存设置。",
       "tags": [
         "desktop",
         "renderer",
@@ -58,7 +72,7 @@
       "id": "subsystems-delivery-service",
       "title": "投递服务",
       "path": "docs/subsystems/delivery-service.md",
-      "summary": "utility process、多账号管理器、SQLite 收件库、上传、发送、状态机与单 Bot 串行。",
+      "summary": "多账号快照、SQLite 索引、上传进度与资源释放、分享目录监听、发送状态机与单 Bot 串行。",
       "tags": [
         "desktop",
         "service",
@@ -72,7 +86,7 @@
       "id": "subsystems-share-menu",
       "title": "分享菜单",
       "path": "docs/subsystems/share-menu.md",
-      "summary": "macOS 12 槽微信分享、保存到本地、多账号菜单、独立宿主 App、注册与更新；Windows 差异。",
+      "summary": "macOS 12 行微信分享、私有宿主按需安装、旧版清理、保存到本地与 Windows 差异。",
       "tags": [
         "macos",
         "share",
@@ -86,7 +100,7 @@
       "id": "subsystems-native-companion",
       "title": "原生伴侣",
       "path": "docs/subsystems/native-companion.md",
-      "summary": "Swift 伴侣职责、NDJSON 协议、Touch Bar、语音、草稿保护。",
+      "summary": "Swift 伴侣、NDJSON 协议、Touch Bar 按需绘制、缓存释放、语音与草稿保护。",
       "tags": [
         "macos",
         "swift",
@@ -111,7 +125,7 @@
       "id": "subsystems-avatar",
       "title": "头像引擎",
       "path": "docs/subsystems/avatar.md",
-      "summary": "Electron 0.78.1 移植渲染器与 Swift 两条路径、南瓜、ID 派生与静态菜单图标。",
+      "summary": "Electron 与 Swift 的头像渲染、可见区域加载、句柄释放与静态菜单图标。",
       "tags": [
         "avatar",
         "rendering"
@@ -122,7 +136,7 @@
       "id": "subsystems-packaging",
       "title": "打包与签名",
       "path": "docs/subsystems/packaging.md",
-      "summary": "electron-builder 配置、mac 双架构 DMG、公证环境、Windows zip。",
+      "summary": "electron-builder 配置、macOS 辅助程序图标、双架构 DMG、公证环境与 Windows zip。",
       "tags": [
         "packaging",
         "signing",
@@ -178,7 +192,7 @@
       "id": "runbook-test",
       "title": "测试",
       "path": "docs/runbooks/test.md",
-      "summary": "各套测试的命令、覆盖范围、临时目录与未运行项的记录方式。",
+      "summary": "各套测试和渲染生命周期冒烟测试的命令、覆盖范围、临时目录与未运行项的记录方式。",
       "tags": [
         "runbook",
         "test"
@@ -351,7 +365,7 @@
       "id": "decision-0002",
       "title": "ADR 0002：12 个固定分享槽",
       "path": "docs/decisions/0002-share-menu-slots.md",
-      "summary": "macOS 分享扩展无法动态增删，用固定槽位换稳定注册。",
+      "summary": "macOS 使用 12 个逻辑分享槽，只为启用项安装独立的私有宿主。",
       "tags": [
         "decision"
       ],
@@ -456,6 +470,14 @@
         "save",
         "cli"
       ],
+      "status": "current"
+    },
+    {
+      "id": "updates-0-1-6",
+      "title": "0.1.6 更新说明",
+      "path": "docs/updates/0.1.6.md",
+      "summary": "降低长时间运行时的资源占用，清理分享占位应用，新增 macOS 应用内更新。",
+      "tags": ["release", "changelog", "performance", "share", "updates"],
       "status": "current"
     }
   ]

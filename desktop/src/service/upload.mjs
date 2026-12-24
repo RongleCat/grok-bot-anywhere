@@ -3,7 +3,6 @@ import {createHash,randomUUID} from 'node:crypto';
 import {createReadStream} from 'node:fs';
 import {readFile,stat} from 'node:fs/promises';
 import {setTimeout as delay} from 'node:timers/promises';
-import {Transform} from 'node:stream';
 
 const API='https://api2.cursor.sh/aiserver.v1.GrokBotService/';
 export async function uploadFile(file,{credentials,botId,sessionId='',deadline=Date.now()+90000,fetchImpl=fetch,onProgress=()=>{}}) {
@@ -15,7 +14,11 @@ export async function uploadFile(file,{credentials,botId,sessionId='',deadline=D
   const signal=()=>{const left=deadline-Date.now();if(left<=0)throw new Error('UPLOAD_EXPIRED');return AbortSignal.timeout(Math.max(1,Math.floor(Math.min(30*60_000,left))));};
   const request=async(url,options)=>{
     const response=await fetchImpl(url,{...options,redirect:'error',signal:signal()});
-    if(!response.ok)throw Object.assign(new Error('UPLOAD_FAILED'),{httpStatus:response.status});return response;
+    if(!response.ok){
+      try{await response.body?.cancel();}catch{/* Preserve the HTTP error. */}
+      throw Object.assign(new Error('UPLOAD_FAILED'),{httpStatus:response.status});
+    }
+    return response;
   };
   const rpc=async(method,body)=>(await request(API+method,{method:'POST',headers:{...headers,'x-request-id':randomUUID()},body:JSON.stringify(body)})).json();
   const begun=await rpc('BeginGrokBotAttachmentUpload',{agentId:botId,...sessionId?{sessionId}:{},fileName:file.name,sizeBytes:String(info.size),supportsStoreAttachmentRefs:true,supportsMultipart:false,sha256Hex:hash.digest('hex')});
@@ -46,9 +49,22 @@ export async function uploadFile(file,{credentials,botId,sessionId='',deadline=D
     if(name==='content-length'&&String(value)!==String(info.size))throw new Error('UPLOAD_LENGTH_MISMATCH');
     putHeaders[name]=value;
   }
-  let sent=0;
-  const body=createReadStream(file.path).pipe(new Transform({transform(chunk,_encoding,callback){sent+=chunk.length;onProgress({bytes:sent,totalBytes:info.size});callback(null,chunk);}}));
-  try{const response=await request(url,{method:'PUT',headers:putHeaders,body,duplex:'half'});await response.body?.cancel();onProgress({bytes:info.size,totalBytes:info.size});}finally{body.destroy();}
+  // A PUT can fail before fetch consumes its body. Returning the iterator
+  // also closes the file stream when the consumer stops between chunks.
+  async function* chunks(){
+    let sent=0;
+    for await(const chunk of createReadStream(file.path)){
+      sent+=chunk.length;
+      onProgress({bytes:sent,totalBytes:info.size});
+      yield chunk;
+    }
+  }
+  const body=chunks();
+  try{
+    const response=await request(url,{method:'PUT',headers:putHeaders,body,duplex:'half'});
+    await response.body?.cancel();
+    onProgress({bytes:info.size,totalBytes:info.size});
+  }finally{await body.return();}
   const result=await rpc('CompleteGrokBotAttachmentUpload',{uploadToken:begun.uploadToken});
   if(![undefined,0,'GROK_BOT_ATTACHMENT_UPLOAD_REFUSAL_UNSPECIFIED'].includes(result.refusal)||typeof result.alias!=='string'||!result.alias||result.sizeBytes!==undefined&&BigInt(result.sizeBytes)!==BigInt(info.size))throw new Error('UPLOAD_COMMIT_REFUSED');
   return {path:result.alias,name:file.name};

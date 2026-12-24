@@ -13,7 +13,9 @@ export class ShareInbox {
     if(this.busy)return;
     this.busy=true;
     try{
-      for(const file of await readdir(join(this.root,'Preparing'))){
+      const markers=new Set(await readdir(join(this.root,'Preparing')));
+      for(const id of this.preparing)if(!markers.has(`${id}.json`))this.preparing.delete(id);
+      for(const file of markers){
         const match=/^([A-Za-z0-9_-]{1,100})\.json$/.exec(file);
         if(!match||this.preparing.has(match[1]))continue;
         const id=match[1],markerPath=join(this.root,'Preparing',file);
@@ -28,7 +30,7 @@ export class ShareInbox {
             const recipient=session.store.recipient(m.accountId,m.botId);
             if(!recipient.enabled||!recipient.sources?.wechat)continue;
           }
-          if(session.store.list(m.accountId).some(row=>row.sourceId===`wechat:${id}`))continue;
+          if(session.store.hasSource(m.accountId,`wechat:${id}`))continue;
           this.preparing.add(id);
           this.onPreparing({id,accountId:m.accountId,botId:m.botId,mode:m.mode,createdAt:Number.isSafeInteger(m.createdAt)?m.createdAt:Date.now()});
         }catch{continue;}
@@ -37,7 +39,8 @@ export class ShareInbox {
         if(!/^[A-Za-z0-9_-]{1,100}$/.test(name))continue;
         const directory=join(this.root,'Ready',name);
         try{
-          if(!(await lstat(directory)).isDirectory()||(await lstat(directory)).isSymbolicLink())throw new Error('SHARE_PATH_INVALID');
+          const batchInfo=await lstat(directory);
+          if(!batchInfo.isDirectory()||batchInfo.isSymbolicLink())throw new Error('SHARE_PATH_INVALID');
           const manifestPath=join(directory,'manifest.json'),info=await lstat(manifestPath);
           if(!info.isFile()||info.isSymbolicLink()||info.size>8*1024*1024)throw new Error('SHARE_MANIFEST_INVALID');
           const m=JSON.parse(await readFile(manifestPath,'utf8'));
@@ -45,12 +48,12 @@ export class ShareInbox {
           const session=this.resolve(m.accountId);
           if(!session)continue;
           const sourceId=`wechat:${m.id}`;
-          const duplicate=session.store.list(m.accountId).find(row=>row.sourceId===sourceId);
-          if(duplicate){await rename(directory,join(this.root,'Imported',name));continue;}
+          if(session.store.hasSource(m.accountId,sourceId)){await rename(directory,join(this.root,'Imported',name));continue;}
           const files=[];
+          const base=await realpath(directory);
           for(const file of m.files){
             if(typeof file.relativePath!=='string'||isAbsolute(file.relativePath)||file.relativePath.split(/[\\/]/).some(part=>part==='..'||part==='')||typeof file.name!=='string'||!file.name||/[\\/]/.test(file.name))throw new Error('SHARE_PATH_INVALID');
-            const path=join(directory,file.relativePath),fileInfo=await lstat(path),resolved=await realpath(path),base=await realpath(directory),rel=relative(base,resolved);
+            const path=join(directory,file.relativePath),fileInfo=await lstat(path),resolved=await realpath(path),rel=relative(base,resolved);
             if(fileInfo.isSymbolicLink()||!fileInfo.isFile()||rel==='..'||rel.startsWith('..'+sep)||isAbsolute(rel))throw new Error('SHARE_PATH_INVALID');
             files.push(path);
           }

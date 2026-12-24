@@ -129,24 +129,32 @@ function punch(root){
  return parts.join('||');
 }
 export function cutoutStack(root){
- let stopped=false;
- // The avatar engine swaps the silhouette in after the first paint, without
- // resizing the stack. Keep following that swap or the gap is left on the old shape.
- const apply=()=>{if(stopped||!root.isConnected)return;punch(root);};
- const timer=setInterval(apply,80);
- const stopTimer=setTimeout(()=>clearInterval(timer),5000);
- let resize=null,mo=null,armTimer=null;
- if(typeof ResizeObserver==='function'){resize=new ResizeObserver(apply);resize.observe(root);}
- if(typeof MutationObserver==='function'){
-  mo=new MutationObserver(apply);
-  const arm=()=>{for(const host of root.querySelectorAll('.avatar'))if(host.shadowRoot)mo.observe(host.shadowRoot,{subtree:true,childList:true,attributes:true,attributeFilter:['style','d','transform','viewBox']});};
-  arm();
-  armTimer=setInterval(arm,150);
-  setTimeout(()=>clearInterval(armTimer),5000);
- }
- const stop=()=>{if(stopped)return;stopped=true;clearInterval(timer);clearInterval(armTimer);clearTimeout(stopTimer);resize?.disconnect();mo?.disconnect();};
- apply();
- return stop;
+ // A face knows when its shadow root is mounted, including after a failed
+ // picture load. Observe it directly instead of polling the DOM for 5s.
+ let stopped=false,frame=null;
+ const queue=()=>{
+  if(stopped||frame!==null)return;
+  frame=requestAnimationFrame(()=>{
+   frame=null;
+   if(!stopped&&root.isConnected)punch(root);
+  });
+ };
+ const resize=typeof ResizeObserver==='function'?new ResizeObserver(queue):null;
+ const changes=typeof MutationObserver==='function'?new MutationObserver(queue):null;
+ resize?.observe(root);
+ return {
+  observe(shadow){
+   if(stopped||!shadow)return;
+   changes?.observe(shadow,{subtree:true,childList:true,attributes:true,attributeFilter:['style','d','transform','viewBox']});
+   queue();
+  },
+  stop(){
+   stopped=true;
+   if(frame!==null)cancelAnimationFrame(frame);
+   resize?.disconnect();
+   changes?.disconnect();
+  }
+ };
 }
 function svgImage(svg){
  const host=svg.getRootNode()?.host;
